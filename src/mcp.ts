@@ -1,9 +1,7 @@
 /**
  * Model Context Protocol server on stdio, no SDK: newline-delimited JSON-RPC 2.0.
  * Tools let an AI client read the guide, list instruments, validate a score,
- * and render it to a WAV with an analysis it can use for the next revision.
- *
- *   claude mcp add visualtone -- npx visualtone mcp
+ * and render electronic/drum/SFX/clip scores to WAV via the built-in Rust synthesis core.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -11,13 +9,11 @@ import { createInterface } from 'node:readline';
 import { analyze, formatAnalysis } from './analyze.js';
 import { catalog } from './catalog.js';
 import { compile } from './compile.js';
-import { SampleLibrary } from './library.js';
 import { render } from './render.js';
-import { prepareSamples } from './sampled.js';
 import { parseScore } from './schema.js';
 import { encodeWav } from './wav.js';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 
 const scoreArg = {
   score: { description: 'The score as a JSON object (see the guide). Either score or path.', type: 'object' },
@@ -27,12 +23,12 @@ const scoreArg = {
 const TOOLS = [
   {
     name: 'guide',
-    description: 'How to write a visualtone score: format, instruments, articulations, dynamics, orchestration rules, and a full example. Read this before writing a score.',
+    description: 'How to write a visualtone score: format, instruments, dynamics, ducking rules, and examples. Read this before writing a score.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'instruments',
-    description: 'All instruments with range, default articulation, articulations and named hits.',
+    description: 'All instruments with tier (lite built-in vs studio orchestral), range, articulations, and named hits.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -43,7 +39,7 @@ const TOOLS = [
   {
     name: 'render',
     description:
-      'Render a score to a WAV file. Downloads the orchestral samples it needs on first use. Returns the output path and an analysis: loudness over time, each track\'s level and share of the mix, spectrum balance, stereo width, and suggestions. Use the analysis to revise the score.',
+      'Render an electronic, drum, clip, or SFX score offline to a WAV file via the prebuilt Rust core (zero sample downloads). Returns the output path and mix analysis.',
     inputSchema: {
       type: 'object',
       properties: { ...scoreArg, out: { description: 'Output .wav path. Default: next to the score file, or ./visualtone-out.wav', type: 'string' } },
@@ -63,7 +59,7 @@ function guideText(): string {
   return readFileSync(new URL('../GUIDE.md', import.meta.url), 'utf8');
 }
 
-async function call(name: string, args: Args, lib: SampleLibrary): Promise<string> {
+async function call(name: string, args: Args): Promise<string> {
   switch (name) {
     case 'guide':
       return guideText();
@@ -80,13 +76,12 @@ async function call(name: string, args: Args, lib: SampleLibrary): Promise<strin
     case 'render': {
       const { input, base } = readScore(args);
       const score = parseScore(input);
-      const got = await prepareSamples(score, lib);
       const t0 = performance.now();
-      const r = render(score, { baseDir: base, samples: lib, envelopes: true });
+      const r = render(score, { baseDir: base, envelopes: true });
       const out = resolve(args.out ?? (args.path ? args.path.replace(/\.json$/, '') + '.wav' : 'visualtone-out.wav'));
       mkdirSync(dirname(out), { recursive: true });
       writeFileSync(out, encodeWav(r.left, r.right, r.sampleRate));
-      const head = `wrote ${out} (rendered in ${((performance.now() - t0) / 1000).toFixed(1)}s${got.bytes ? `, downloaded ${(got.bytes / 1e6).toFixed(1)} MB of samples` : ''})`;
+      const head = `wrote ${out} (rendered in ${((performance.now() - t0) / 1000).toFixed(2)}s)`;
       return `${head}\n${formatAnalysis(analyze(score, r))}`;
     }
     default:
@@ -95,10 +90,8 @@ async function call(name: string, args: Args, lib: SampleLibrary): Promise<strin
 }
 
 export async function serveMcp(): Promise<void> {
-  const lib = new SampleLibrary();
   const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
   const rl = createInterface({ input: process.stdin });
-  // Requests run one at a time so a render never races another render's downloads.
   let queue = Promise.resolve();
   rl.on('line', (line) => {
     if (!line.trim()) return;
@@ -111,7 +104,7 @@ export async function serveMcp(): Promise<void> {
     }
     queue = queue.then(async () => {
       const { id, method, params } = msg;
-      if (id === undefined) return; // notification
+      if (id === undefined) return;
       const reply = (result: unknown) => send({ jsonrpc: '2.0', id, result });
       switch (method) {
         case 'initialize':
@@ -119,7 +112,7 @@ export async function serveMcp(): Promise<void> {
             protocolVersion: params?.protocolVersion ?? '2025-06-18',
             capabilities: { tools: {} },
             serverInfo: { name: 'visualtone', version: VERSION },
-            instructions: 'Call "guide" first. Write a score, call "render", read the analysis, revise. Orchestral instruments use real samples (Sonatina Symphonic Orchestra).',
+            instructions: 'Call "guide" first. Write a score, call "render", read the analysis, revise. Lite renders all 12 electronic synths, 12-piece drum kit, clips, and SFX offline via the prebuilt Rust core.',
           });
           return;
         case 'ping':
@@ -130,7 +123,7 @@ export async function serveMcp(): Promise<void> {
           return;
         case 'tools/call':
           try {
-            const text = await call(params?.name ?? '', params?.arguments ?? {}, lib);
+            const text = await call(params?.name ?? '', params?.arguments ?? {});
             reply({ content: [{ type: 'text', text }] });
           } catch (e) {
             reply({ content: [{ type: 'text', text: (e as Error).message }], isError: true });

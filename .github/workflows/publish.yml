@@ -1,0 +1,61 @@
+name: CI & Publish visualtone (Lite)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-matrix:
+    name: Test (${{ matrix.os }} · Node 22)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-14, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - name: Verify native backend loads & passes all tests
+        run: |
+          node -e "console.log('Active backend:', require('./native/index.cjs').backend)"
+          npm test
+      - name: Verify universal .wasm fallback parity
+        if: runner.os == 'Linux'
+        env:
+          VT_FORCE_WASM: "1"
+        run: |
+          node -e "console.log('Fallback backend:', require('./native/index.cjs').backend)"
+          npm test
+
+  publish-npm:
+    name: Publish to npm
+    needs: test-matrix
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm ci
+      - run: npm run build
+      - name: Inspect npm tarball contents & compressed size
+        run: npm pack --dry-run
+      - name: Publish visualtone with npm provenance
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

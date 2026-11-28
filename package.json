@@ -1,7 +1,7 @@
 {
   "name": "visualtone",
-  "version": "0.5.0",
-  "description": "Music and sound effects from JSON scores: lite synths and a sampled orchestra, with a CLI and MCP server for AI models",
+  "version": "0.6.0",
+  "description": "Music and sound effects from JSON scores: open-source TypeScript SDK/CLI/MCP with a prebuilt Rust electronic & drum synthesis core",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -16,6 +16,7 @@
   },
   "files": [
     "dist",
+    "native",
     "README.md",
     "GUIDE.md",
     "LICENSE",
@@ -25,16 +26,15 @@
     "build": "tsc",
     "prepare": "tsc",
     "test": "tsc && node --test \"dist/**/*.test.js\"",
-    "example": "tsc && node examples/make-funk.mjs && node dist/cli.js render examples/funk.json out/funk.wav",
-    "example:orchestra": "tsc && node dist/cli.js render examples/orchestra.json out/orchestra.wav"
+    "example": "tsc && node examples/make-funk.mjs && node dist/cli.js render examples/funk.json out/funk.wav"
   },
   "keywords": [
     "audio",
     "synthesis",
+    "rust",
     "music",
-    "orchestra",
-    "sfz",
-    "sampler",
+    "electronic",
+    "drums",
     "mcp",
     "sfx",
     "json"

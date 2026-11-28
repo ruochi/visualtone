@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  DRUM_NAMES,
+  ELECTRONIC_VOICES,
+  catalog,
+  chokeAfter,
+  compile,
+  midiToName,
+  INSTRUMENTS,
+  parseScore,
+  render,
+} from './index.js';
+
+const corr = (l: Float32Array, r: Float32Array) => {
+  let lr = 0, ll = 0, rr = 0;
+  for (let i = 0; i < l.length; i++) { lr += l[i] * r[i]; ll += l[i] ** 2; rr += r[i] ** 2; }
+  return lr / Math.sqrt(ll * rr);
+};
+
+test('prebuilt Rust core renders distinct stereo electronic voices and full 12-piece drum kit with hat choke', () => {
+  const pad = render(parseScore({ seed: 2, tracks: [{ id: 'pad', instrument: 'pad', notes: [{ at: 0, pitch: 'C4', duration: 1 }] }] }));
+  assert.ok(corr(pad.left, pad.right) < 0.85, `pad stereo width corr=${corr(pad.left, pad.right).toFixed(3)}`);
+
+  for (const [a, b, pitch] of [
+    ['bass', 'synth-bass', 'E2'],
+    ['piano', 'epiano', 'C4'],
+    ['pad', 'strings', 'C4'],
+    ['bell', 'marimba', 'C5'],
+  ] as const) {
+    const ra = render(parseScore({ seed: 2, tracks: [{ id: 'a', instrument: a, notes: [{ at: 0, pitch, duration: 0.6 }] }] }));
+    const rb = render(parseScore({ seed: 2, tracks: [{ id: 'b', instrument: b, notes: [{ at: 0, pitch, duration: 0.6 }] }] }));
+    assert.ok(ra.left.some((v, i) => v !== rb.left[i]), `${a} vs ${b} are distinct models`);
+  }
+
+  for (const v of ELECTRONIC_VOICES) {
+    const r = render(parseScore({ seed: 2, tracks: [{ id: v, instrument: v, notes: [{ at: 0, pitch: midiToName(INSTRUMENTS[v].center), duration: 0.4 }] }] }));
+    assert.ok(r.left.every(Number.isFinite));
+  }
+
+  const allDrums = render(parseScore({
+    seed: 2,
+    tracks: [{ id: 'd', instrument: 'drums', notes: DRUM_NAMES.map((pitch, i) => ({ at: i * 0.2, pitch })) }],
+  }));
+  assert.ok(allDrums.left.every(Number.isFinite));
+
+  const hatScore = parseScore({ seed: 2, tracks: [{ id: 'd', instrument: 'drums', notes: [{ at: 0, pitch: 'openhat' }, { at: 0.25, pitch: 'hat' }] }] });
+  const notes = compile(hatScore).tracks[0].notes;
+  assert.ok(Math.abs(chokeAfter(notes[0], notes)! - 0.25) < 1e-9);
+});
+
+test('orchestral tracks validate cleanly in schema, and require visualtonestudio when rendered standalone in Lite', () => {
+  const base = { tempo: { bpm: 120 }, sections: [{ id: 'a', at: '1:1' }, { id: 'b', at: '3:1' }] };
+  const score = parseScore({
+    ...base,
+    tracks: [
+      {
+        id: 'vln', instrument: 'violins', articulation: 'staccato',
+        dynamics: [{ at: 'a', level: 'p' }, { at: 'b', level: 'ff' }],
+        notes: [
+          { at: '1:1', pitch: 'A4' },
+          { at: '2:1', pitch: 'A4', articulation: 'tremolo' },
+          { at: '3:1', pitch: 'A4', velocity: 1 },
+        ],
+        patterns: [{ in: ['b'], grid: '1/4', notes: 'D5 . . .', articulation: 'pizzicato' }],
+      },
+      { id: 'perc', instrument: 'percussion', notes: [{ at: 0, pitch: 'cymbals', velocity: 'ff' }, { at: 1, pitch: 'tamtam' }] },
+      { id: 'timp', instrument: 'timpani', notes: [{ at: 0, pitch: 'D2', articulation: 'roll', duration: 1 }] },
+    ],
+  });
+  const c = compile(score);
+  const vln = c.tracks[0].notes.slice().sort((x, y) => x.at - y.at || x.midi - y.midi);
+  assert.deepEqual(vln.map((n) => n.articulation), ['staccato', 'tremolo', 'staccato', 'pizzicato']);
+  assert.throws(() => render(score), /requires visualtonestudio/);
+
+  const one = (track: object) => () => parseScore({ ...base, tracks: [{ id: 't', notes: [{ at: 0, pitch: 'A4' }], ...track }] });
+  assert.throws(one({ instrument: 'violins', articulation: 'pizz' }), /did you mean "pizzicato"/);
+  assert.throws(one({ instrument: 'oboes', articulation: 'pizzicato' }), /oboes has no articulation "pizzicato".*Known: sustain, staccato/);
+  assert.throws(one({ instrument: 'piano', articulation: 'staccato' }), /articulation is for orchestral instruments/);
+  assert.throws(one({ instrument: 'viola' }), /did you mean "violas"/);
+});
+
+test('a pattern that does not divide its section is reported', () => {
+  const make = (notes: string) => compile(parseScore({
+    tempo: { bpm: 120 }, duration: 16, sections: [{ id: 'a', at: 0 }, { id: 'b', at: 8 }],
+    tracks: [{ id: 'm', instrument: 'piano', patterns: [{ in: ['a'], grid: '1/4', notes }] }],
+  })).issues.map((i) => i.code);
+  assert.deepEqual(make('C4 . E4 . G4 . E4 .'), []);
+  assert.deepEqual(make('C4 . E4 . G4 . E4'), ['pattern-fit']);
+});
+
+test('catalog marks Lite built-in instruments vs Studio orchestral instruments', () => {
+  const list = catalog();
+  const violins = list.find((i) => i.name === 'violins')!;
+  assert.equal(violins.tier, 'studio');
+  assert.deepEqual(violins.articulations, ['sustain', 'marcato', 'staccato', 'pizzicato', 'tremolo']);
+  assert.equal(violins.range, 'G3-C7');
+  assert.ok(list.find((i) => i.name === 'percussion')!.hits!.includes('cymbals'));
+  const epiano = list.find((i) => i.name === 'epiano')!;
+  assert.equal(epiano.tier, 'lite');
+  assert.equal(epiano.sampled, false);
+});
+
+test('MCP server: initialize, list tools, validate, error path', async () => {
+  const cli = join(dirname(fileURLToPath(import.meta.url)), 'cli.js');
+  const child = spawn(process.execPath, [cli, 'mcp'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines: string[] = [];
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      lines.push(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+    }
+  });
+  const send = (o: object) => child.stdin.write(JSON.stringify(o) + '\n');
+  send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } });
+  send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'validate', arguments: { score: { key: 'C major', tracks: [{ id: 'p', instrument: 'piano', notes: [{ at: 0, pitch: 'C#4' }] }] } } } });
+  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'validate', arguments: { score: { tracks: [{ id: 'p', instrument: 'violin1', notes: [{ at: 0, pitch: 'C4' }] }] } } } });
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'guide', arguments: {} } });
+  child.stdin.end();
+  await new Promise((done) => child.on('close', done));
+  const byId = new Map(lines.map((l) => JSON.parse(l)).map((m) => [m.id, m]));
+  assert.equal(byId.size, 5);
+  assert.equal(byId.get(1).result.serverInfo.name, 'visualtone');
+  assert.deepEqual(byId.get(2).result.tools.map((t: { name: string }) => t.name), ['guide', 'instruments', 'validate', 'render']);
+  assert.match(byId.get(3).result.content[0].text, /^ok: 1 tracks[\s\S]*out-of-key/);
+  assert.equal(byId.get(4).result.isError, true);
+  assert.match(byId.get(4).result.content[0].text, /did you mean "violins"/);
+  assert.match(byId.get(5).result.content[0].text, /Writing a visualtone score/);
+});

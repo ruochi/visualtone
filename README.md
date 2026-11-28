@@ -1,18 +1,17 @@
-# visualtone
+# visualtone (Lite)
 
-Render music and sound effects from a JSON score. One runtime dependency (zod), no native modules, Node 22.
+Render electronic music, studio drums, voiceover mixes, and sound effects offline from a JSON score. Open-source TypeScript SDK/CLI/MCP paired with a prebuilt Rust synthesis core (`native/`), zero external sample downloads, Node 22.
 
-Two kinds of instrument share one score format:
+One unified score format spans two tiers:
 
-- **Lite synths** (`drums`, `bass`, `epiano`, `pad`, `lead`, …). Built in, instant, and they sound like a simple synth. Good for electronic music and video beds.
-- **Sampled orchestra** (`violins`, `cellos`, `horns`, `flutes`, `timpani`, `harp`, `choir`, …). Real recordings from [Sonatina Symphonic Orchestra](https://github.com/peastman/sso), played by a built-in SFZ sampler. The samples a score needs are downloaded on first use and cached.
+- **Built-in Lite Electronic & Drum Core** (`drums` 12-piece kit, `bass`, `sub`, `synth-bass`, `piano`, `epiano`, `organ`, `pad`, `strings`, `pluck`, `lead`, `bell`, `marimba`, plus 14 procedural `sfx`). Powered by the prebuilt Rust closed-loop harmonic/modal/OLA synthesis core — instant, offline, stereo, with zero sample-library downloads.
+- **Studio Orchestra (`visualtonestudio`)** (`violins`, `cellos`, `horns`, `flutes`, `timpani`, `harp`, `celesta`, `choir`, … — 30 acoustic orchestral & concert instruments). Validated in the shared score schema; rendering orchestral tracks requires `visualtonestudio`.
 
 The format is written for language models: bars and beats, chord symbols, patterns, articulations, dynamic marks. A model writes the score, renders it, reads an analysis of the result, and revises.
 
 ```bash
 npm install
-npm run example       # out/funk.wav: 16 bars of electro-funk, lite synths
-npm run example:orchestra    # out/orchestra.wav: 36 bars for full orchestra (downloads about 70 MB of samples once)
+npm run example       # out/funk.wav: 16 bars of electro-funk rendered via the built-in Rust core
 ```
 
 ## For AI models
@@ -292,28 +291,13 @@ const { left, right, report, envelopes } = render(parseScore(scoreObject), { env
 
 `envelopes: true` returns one level per track, including tracks that are silent, the same length as `left`. The level is linear amplitude after ducking and after the loudness-match gain. It is not peak-normalized, so a track reads lower while it yields. Onset times come from `compile()`.
 
-Orchestral instruments need the sample library. `prepareSamples` downloads what the score plays; `render` itself stays synchronous:
-
-```ts
-import { analyze, formatAnalysis, parseScore, prepareSamples, render, SampleLibrary } from 'visualtone'
-
-const score = parseScore(scoreObject)
-const samples = new SampleLibrary()
-await prepareSamples(score, samples)
-const result = render(score, { samples, envelopes: true })
-console.log(formatAnalysis(analyze(score, result)))
-```
-
-The sampler works on its own too: `parseSfz`, `preprocess` and `SfzPlayer` read and play any SFZ instrument that uses WAV or FLAC samples (`decodeFlac` is included).
-
-`render` takes `instruments`, a function from a track to `{ renderNote(note, midi, ctx) }`. Return nothing to keep the lite synth. `processTrack` and `processMaster` see the buffers and may edit them in place. This is how a better engine plugs in without a different score.
+`render` takes `instruments`, a function from a track to `{ renderNote(note, midi, ctx) }`. Return nothing to use the built-in Rust electronic & drum core. `processTrack` and `processMaster` see the buffers and may edit them in place — this is how `visualtonestudio` plugs in the full 30-instrument symphonic & concert percussion engines without changing the score format.
 
 ## CLI
 
 ```bash
-npx visualtone render score.json out.wav   # downloads the samples it needs, prints the analysis
+npx visualtone render score.json out.wav   # renders offline via built-in Rust core, prints mix analysis
 npx visualtone validate score.json
-npx visualtone samples score.json          # only download
 npx visualtone instruments [--json]
 npx visualtone guide
 npx visualtone mcp
@@ -322,11 +306,10 @@ npx visualtone mcp
 ## Checks
 
 ```bash
-npm test   # no network: synthetic samples and a FLAC fixture
-node scripts/check-pitch.mjs    # every orchestral note against its expected pitch (downloads samples)
-node scripts/calibrate-orchestra.mjs   # level of each instrument at mf
+npm test   # offline schema, mixer, ducking, MCP, and Rust synthesis core verification
 ```
 
 ## License
 
-MIT for the code. The orchestral samples are not part of this package; they are downloaded from Sonatina Symphonic Orchestra under its own license (Creative Commons Sampling Plus 1.0).
+- **TypeScript SDK, JSON Score Schema, Mixer, CLI & MCP Server (`src/`, `examples/`, `GUIDE.md`)**: Open-source under the [MIT License](LICENSE).
+- **Prebuilt Rust Synthesis Binary (`native/`)**: Freeware binary redistribution — free to use, bundle, and run alongside `visualtone` in personal and commercial projects; synthesis engine source code and full orchestral models remain part of `visualtonestudio`.

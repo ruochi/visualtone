@@ -1,18 +1,18 @@
 /**
- * Score → stereo buffers. `instruments` replaces the built-in synths;
- * `processTrack` and `processMaster` are the other two extension points.
+ * Score -> stereo buffers. Built-in electronic synths and Studio drum kit run on the
+ * prebuilt Rust `vt-lite-core` engine; orchestral instruments require `visualtonestudio`
+ * (plugged in via `instruments`, `processTrack`, and `processMaster`).
  */
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { compile, type CompiledScore, type CompiledTrack, type Issue, type LevelPoint } from './compile.js';
+import { compile, type CompiledNote, type CompiledScore, type CompiledTrack, type Issue, type LevelPoint } from './compile.js';
 import { dbToGain, gainToDb, OnePole, rng, Svf } from './dsp.js';
 import { hall, limit, reverb } from './effects.js';
-import { INSTRUMENTS, renderDrumNote, renderSynthNote, type InstrumentInfo } from './instruments.js';
+import { INSTRUMENTS, type InstrumentInfo } from './instruments.js';
+import { LITE_STRIP_DEFAULTS, rustCore, rustLiteInstrument } from './rust-core.js';
 import type { Score, Track } from './schema.js';
 import { renderSfx } from './sfx.js';
 import { type DecodedWav, decodeWav } from './wav.js';
-import type { SampleLibrary } from './library.js';
-import { sampledInstrument } from './sampled.js';
 
 export type Stereo = [Float32Array, Float32Array];
 
@@ -40,13 +40,15 @@ export interface ClipBuffer {
 
 export interface RenderOptions {
   instruments?: InstrumentResolver;
-  /** Sample library for orchestral instruments. Call `prepareSamples` first so the files are on disk. */
-  samples?: SampleLibrary;
   /** Base directory for clip paths. */
   baseDir?: string;
   /** In-memory clips. Keys match `src` in the score, so nothing is read from disk. */
   clips?: Record<string, ClipBuffer>;
   loadClip?: (path: string) => DecodedWav;
+  /** Apply built-in Rust channel strip on electronic/drum note tracks (default `true`). */
+  trackStrip?: boolean;
+  /** Apply built-in Rust electronic glue/saturation master when electronic/drum tracks play (default `true`). */
+  masterStrip?: boolean;
   /** Runs on each track after gain and pan, before ducking and the vocal dip. */
   processTrack?: (track: Track, audio: Stereo, sampleRate: number) => void;
   /** Runs on the summed mix, before loudness match and limiting. */
@@ -90,24 +92,18 @@ function hash(s: string): number {
   return h >>> 0;
 }
 
-/** The built-in instrument for a track. */
-export function liteInstrument(track: Track): Instrument {
+/** The built-in Lite instrument for a track (compiled Rust Electronic HN + Studio Drum OLA). */
+export function liteInstrument(track: Track, notes: readonly CompiledNote[] = []): Instrument {
   const info: InstrumentInfo | undefined = track.instrument ? INSTRUMENTS[track.instrument] : undefined;
   if (!info) throw new Error(`track ${track.id}: unknown instrument "${track.instrument ?? ''}"`);
-  if (info.kind === 'sampled') throw new Error(`track ${track.id}: ${track.instrument} is sampled; it needs a sample library`);
-  if (info.kind === 'drums') {
-    return { tail: info.tail, renderNote: (n, _m, c) => renderDrumNote(n, c) };
+  if (info.kind === 'sampled') {
+    throw new Error(
+      `track ${track.id}: "${track.instrument}" is a Studio orchestral instrument and requires visualtonestudio (Lite includes the 12 electronic synths, 12-piece drum kit, and SFX)`,
+    );
   }
-  return { tail: info.tail, renderNote: (n, m, c) => renderSynthNote(info, n, m, c) };
-}
-
-function sampledOrLite(track: Track, samples: SampleLibrary | undefined): Instrument {
-  const info = track.instrument ? INSTRUMENTS[track.instrument] : undefined;
-  if (info?.kind === 'sampled') {
-    if (!samples) throw new Error(`track ${track.id}: ${track.instrument} is a sampled instrument. Pass render({ samples }) after prepareSamples(), or use the CLI`);
-    return sampledInstrument(track, samples)!;
-  }
-  return liteInstrument(track);
+  const inst = rustLiteInstrument(track, notes);
+  if (!inst) throw new Error(`track ${track.id}: unsupported instrument "${track.instrument}"`);
+  return inst;
 }
 
 function resample(x: Float32Array, from: number, to: number): Float32Array {
@@ -134,7 +130,6 @@ function addPanned(dst: Stereo, src: Float32Array | Stereo, at: number, pan: num
   }
 }
 
-/** A few dB out of the vocal band, scaled by the duck envelope so it lifts when the voice is quiet. */
 function dipVocal(x: Float32Array, sampleRate: number, amount: number, env: Float32Array): void {
   if (amount <= 0) return;
   const f = new Svf(sampleRate);
@@ -161,7 +156,6 @@ function envelope(x: Stereo, sampleRate: number, releaseSec: number): Float32Arr
   return env;
 }
 
-/** Direct form II transposed. `a1` and `a2` use the 1 + a1 z^-1 + a2 z^-2 convention. */
 class Biquad {
   private z1 = 0;
   private z2 = 0;
@@ -180,11 +174,6 @@ class Biquad {
   }
 }
 
-/**
- * ITU-R BS.1770 K-weighting: a +4 dB high shelf near 1.5 kHz, then the RLB high-pass.
- * The shelf is fully normalized. The high-pass numerator stays 1, -2, 1, matching the
- * published coefficients (the denominator is normalized).
- */
 function kWeightCoeffs(sampleRate: number): { shelf: [number, number, number, number, number]; hp: [number, number, number, number, number] } {
   const fShelf = 1681.974450955533;
   const gainDb = 3.999843853973347;
@@ -227,11 +216,6 @@ function powerToLufs(power: number): number {
   return power > 0 ? LUFS_OFFSET + 10 * Math.log10(power) : -120;
 }
 
-/**
- * Integrated loudness, close to ITU-R BS.1770.
- * 400 ms blocks, 75% overlap. Channel mean squares are summed (L and R each weight 1),
- * then gated at -70 LUFS and 10 LU below the absolute-gated loudness.
- */
 function loudness(l: Float32Array, r: Float32Array, sampleRate: number): number {
   const wl = kWeight(l, sampleRate);
   const wr = kWeight(r, sampleRate);
@@ -254,7 +238,6 @@ function loudness(l: Float32Array, r: Float32Array, sampleRate: number): number 
   return powerToLufs(used.reduce((a, b) => a + b, 0) / used.length);
 }
 
-/** Un-normalized amplitude follower. The ducking envelope stays separate, so levels stay absolute. */
 function levelFollower(x: Stereo, sampleRate: number): Float32Array {
   const atk = Math.exp(-1 / (0.005 * sampleRate));
   const rel = Math.exp(-1 / (0.08 * sampleRate));
@@ -339,18 +322,23 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
   const compiled: CompiledScore = compile(score, { clipLengths: lengths });
   const sr = compiled.sampleRate;
   const orchestral = compiled.tracks.some((t) => t.instrument && INSTRUMENTS[t.instrument]?.kind === 'sampled' && t.notes.length);
+  const electronicPlayed = compiled.tracks.some(
+    (t) => t.instrument !== undefined && Object.hasOwn(LITE_STRIP_DEFAULTS, t.instrument) && t.notes.length > 0,
+  );
   const tail = compiled.fixedDuration !== undefined
     ? 0
     : Math.max(0.05, ...compiled.tracks.map((t) => t.tail), compiled.tracks.some((t) => t.space > 0.01) ? (orchestral ? 2.6 : 1.1) : 0);
   const duration = (compiled.fixedDuration ?? compiled.contentEnd) + tail;
   const n = Math.max(1, Math.ceil(duration * sr));
   const issues: Issue[] = [...compiled.issues];
+  const useBuiltInStrip = opts.trackStrip !== false;
+  const useBuiltInMaster = opts.masterStrip !== false;
 
   const buses = compiled.tracks.map((track): Stereo => {
     const buf: Stereo = [new Float32Array(n), new Float32Array(n)];
     const rand = rng(compiled.seed ^ hash(track.id));
     const plays = track.notes.length > 0;
-    const inst = plays ? (opts.instruments?.(track.source) ?? sampledOrLite(track.source, opts.samples)) : undefined;
+    const inst = plays ? (opts.instruments?.(track.source) ?? liteInstrument(track.source, track.notes)) : undefined;
     const ctx: NoteContext = { sampleRate: sr, rand, track: track.source, brightness: track.brightness, dynamics: track.dynamics };
     for (const note of track.notes) {
       const audio = inst!.renderNote(note, note.midi, ctx);
@@ -372,6 +360,18 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
       const hp = new OnePole(sr);
       const x = buf[c];
       for (let i = 0; i < n; i++) x[i] = (track.lowCut ? hp.high(x[i], track.lowCut) : x[i]) * gains[c];
+    }
+    if (useBuiltInStrip && plays && track.instrument && Object.hasOwn(LITE_STRIP_DEFAULTS, track.instrument)) {
+      const p = LITE_STRIP_DEFAULTS[track.instrument];
+      rustCore.runTrackStrip(
+        buf[0],
+        buf[1],
+        track.instrument === 'drums',
+        p.drive ?? 0,
+        p.comp ?? 0,
+        p.width ?? 1,
+        sr,
+      );
     }
     opts.processTrack?.(track.source, buf, sr);
     return buf;
@@ -422,7 +422,6 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
     const gate = envelope(voiceMix, sr, 0.2);
     const voiceBand = bandEnergy(voiceMix[0], sr, 2500, gate);
     const musicBand = bandEnergy(music[0], sr, 2500, gate);
-    // bandEnergy is mean square, so a power ratio uses 10 log10. 4× is about 6 dB.
     if (voiceBand > 1e-8 && musicBand > voiceBand * 4) {
       const db = 10 * Math.log10(musicBand / voiceBand);
       issues.push({
@@ -444,12 +443,14 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
     }
   });
   if (compiled.tracks.some((t) => t.space > 0)) {
-    // Sampled orchestra goes into a hall; lite synths keep the small plate-like Freeverb.
     const [wl, wr] = orchestral ? hall(rvIn[0], rvIn[1], sr, { decay: 2.3, predelay: 0.024 }) : reverb(rvIn[0], rvIn[1], 0.55, 0.48, sr);
     for (let i = 0; i < n; i++) {
       mix[0][i] += wl[i];
       mix[1][i] += wr[i];
     }
+  }
+  if (useBuiltInMaster && electronicPlayed && !orchestral) {
+    rustCore.runElectronicMaster(mix[0], mix[1], sr);
   }
   opts.processMaster?.(mix, sr);
 

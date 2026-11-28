@@ -5,6 +5,8 @@ import { midiToName } from './theory.js';
 export interface CatalogEntry {
   name: string;
   group: string;
+  /** `'lite'` built into visualtone via prebuilt Rust core; `'studio'` requires `visualtonestudio`. */
+  tier: 'lite' | 'studio';
   /** Playable range as note names, e.g. "G3-C7". */
   range: string;
   /** Where chords and degrees sit when no register is given. */
@@ -19,12 +21,14 @@ export interface CatalogEntry {
 export function catalog(): CatalogEntry[] {
   return Object.entries(INSTRUMENTS).map(([name, info]) => {
     const group = info.sampled?.family ?? (info.kind === 'drums' ? 'drums' : 'synth');
+    const isStudio = info.kind === 'sampled';
     const entry: CatalogEntry = {
       name,
       group,
+      tier: isStudio ? 'studio' : 'lite',
       range: info.kind === 'drums' || info.sampled?.hits ? '-' : `${midiToName(info.range[0])}-${midiToName(info.range[1])}`,
       center: midiToName(info.center),
-      sampled: info.kind === 'sampled',
+      sampled: isStudio,
     };
     if (info.sampled) {
       entry.articulations = Object.keys(info.sampled.articulations);
