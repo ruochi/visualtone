@@ -7,19 +7,31 @@
  * what to write instead.
  */
 import { z, type ZodError } from 'zod';
-import { DRUM_NAMES, INSTRUMENT_ALIASES, INSTRUMENT_NAMES } from './instruments.js';
+import { DRUM_NAMES, INSTRUMENT_ALIASES, INSTRUMENT_NAMES, INSTRUMENTS } from './instruments.js';
+import { DYNAMICS } from './orchestra.js';
 import { SFX_NAMES } from './sfx.js';
 import { suggest } from './suggest.js';
+import { barBeatSeconds, makeTempo } from './theory.js';
 
 const TimeSchema = z.union([z.number().min(0), z.string().min(1)]);
 const LengthSchema = z.union([z.number().positive(), z.string().min(1)]);
+
+const DYNAMIC_NAMES = Object.keys(DYNAMICS) as [string, ...string[]];
+/** 0..1, or a dynamic mark (pp … ff). Marks become numbers here. */
+const LevelSchema = z.union([z.number().min(0).max(1), z.enum(DYNAMIC_NAMES)]).transform((v) => (typeof v === 'string' ? DYNAMICS[v] : v));
+const ArticulationSchema = z.string().min(1);
+
+export const DynamicPointSchema = z
+  .object({ at: TimeSchema, level: LevelSchema })
+  .strict();
 
 export const NoteSchema = z
   .object({
     at: TimeSchema,
     pitch: z.union([z.number().int().min(0).max(127), z.string().min(1)]),
     duration: LengthSchema.optional(),
-    velocity: z.number().min(0).max(1).default(0.8),
+    velocity: LevelSchema.default(0.8),
+    articulation: ArticulationSchema.optional(),
   })
   .strict();
 
@@ -83,6 +95,7 @@ export const PatternSchema = z
     grid: z.union([z.string().min(1), z.number().positive()]).optional(),
     steps: z.record(z.string(), z.string()).optional(),
     notes: z.string().optional(),
+    articulation: ArticulationSchema.optional(),
   })
   .strict()
   .refine((p) => Number(p.steps !== undefined) + Number(p.notes !== undefined) === 1, {
@@ -98,6 +111,7 @@ export const ChordSchema = z
     rhythm: z.string().optional(),
     register: z.string().optional(),
     voicing: z.enum(['close', 'open', 'spread']).default('close'),
+    articulation: ArticulationSchema.optional(),
   })
   .strict();
 
@@ -112,6 +126,8 @@ export const TrackSchema = z
     space: z.number().min(0).max(1).optional(),
     duck: DuckSchema.optional(),
     follow: z.string().min(1).optional(),
+    articulation: ArticulationSchema.optional(),
+    dynamics: z.union([LevelSchema, z.array(DynamicPointSchema).min(1)]).optional(),
     notes: z.array(NoteSchema).default([]),
     patterns: z.array(PatternSchema).default([]),
     chords: z.array(ChordSchema).default([]),
@@ -140,11 +156,12 @@ export const ScoreSchema = z
         z
           .object({
             id: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]*$/, 'section id must start with a letter (no ":" or "@")'),
-            at: z.number().min(0),
+            at: z.union([z.number().min(0), z.string().regex(/^\d+:\d+(\.\d+)?$/, 'section at is seconds or "bar:beat" like "5:1"')]),
           })
           .strict(),
       )
       .default([]),
+    dynamics: z.union([LevelSchema, z.array(DynamicPointSchema).min(1)]).optional(),
     tracks: z.array(TrackSchema),
     mix: z
       .object({
@@ -156,7 +173,9 @@ export const ScoreSchema = z
   })
   .strict();
 
-export type Score = z.infer<typeof ScoreSchema>;
+type ParsedScore = z.infer<typeof ScoreSchema>;
+/** A parsed score. Section starts are always seconds here. */
+export type Score = Omit<ParsedScore, 'sections'> & { sections: { id: string; at: number }[] };
 export type ScoreInput = z.input<typeof ScoreSchema>;
 export type Track = z.infer<typeof TrackSchema>;
 export type Note = z.infer<typeof NoteSchema>;
@@ -164,6 +183,7 @@ export type SfxEvent = z.infer<typeof SfxSchema>;
 export type Clip = z.infer<typeof ClipSchema>;
 export type Pattern = z.infer<typeof PatternSchema>;
 export type ChordTrack = z.infer<typeof ChordSchema>;
+export type DynamicPoint = z.infer<typeof DynamicPointSchema>;
 
 const FIELD_ALIASES: Record<string, Record<string, string>> = {
   score: { master: 'mix', bpm: 'tempo', keySignature: 'key' },
@@ -171,11 +191,15 @@ const FIELD_ALIASES: Record<string, Record<string, string>> = {
   sections: { name: 'id', t: 'at', time: 'at', start: 'at' },
   tracks: {
     name: 'id', t: 'at', hue: 'brightness', lightness: 'brightness', reverb: 'space', delay: 'space',
-    volume: 'gain', level: 'gain', track: 'id',
+    volume: 'gain', level: 'gain', track: 'id', dynamic: 'dynamics', expression: 'dynamics', technique: 'articulation', style: 'articulation',
   },
-  notes: { t: 'at', time: 'at', start: 'at', len: 'duration', length: 'duration', size: 'velocity', vel: 'velocity', note: 'pitch' },
-  patterns: { pattern: 'notes', sequence: 'steps', section: 'in' },
-  chords: { chords: 'progression', chord: 'progression', section: 'in', length: 'per' },
+  notes: {
+    t: 'at', time: 'at', start: 'at', len: 'duration', length: 'duration', size: 'velocity', vel: 'velocity', note: 'pitch',
+    dynamic: 'velocity', dynamics: 'velocity', technique: 'articulation', style: 'articulation',
+  },
+  patterns: { pattern: 'notes', sequence: 'steps', section: 'in', technique: 'articulation' },
+  chords: { chords: 'progression', chord: 'progression', section: 'in', length: 'per', technique: 'articulation' },
+  dynamics: { t: 'at', time: 'at', value: 'level', dynamic: 'level', velocity: 'level' },
   sfx: { sfx: 'type', name: 'type', t: 'at', time: 'at', start: 'at', velocity: 'size', len: 'duration', length: 'duration' },
   clips: { file: 'src', path: 'src', t: 'at', time: 'at', start: 'at', len: 'duration', length: 'duration', volume: 'gain' },
   mix: { master: 'loudness', gain: 'loudness', limit: 'ceiling' },
@@ -184,13 +208,14 @@ const FIELD_ALIASES: Record<string, Record<string, string>> = {
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-  score: ['version', 'seed', 'sampleRate', 'duration', 'tempo', 'key', 'sections', 'tracks', 'mix'],
+  score: ['version', 'seed', 'sampleRate', 'duration', 'tempo', 'key', 'sections', 'dynamics', 'tracks', 'mix'],
   tempo: ['bpm', 'meter', 'swing'],
   sections: ['id', 'at'],
-  tracks: ['id', 'role', 'instrument', 'gain', 'pan', 'brightness', 'space', 'duck', 'follow', 'notes', 'patterns', 'chords', 'sfx', 'clips'],
-  notes: ['at', 'pitch', 'duration', 'velocity'],
-  patterns: ['in', 'grid', 'steps', 'notes'],
-  chords: ['in', 'progression', 'per', 'style', 'rhythm', 'register', 'voicing'],
+  tracks: ['id', 'role', 'instrument', 'gain', 'pan', 'brightness', 'space', 'duck', 'follow', 'articulation', 'dynamics', 'notes', 'patterns', 'chords', 'sfx', 'clips'],
+  notes: ['at', 'pitch', 'duration', 'velocity', 'articulation'],
+  patterns: ['in', 'grid', 'steps', 'notes', 'articulation'],
+  chords: ['in', 'progression', 'per', 'style', 'rhythm', 'register', 'voicing', 'articulation'],
+  dynamics: ['at', 'level'],
   sfx: ['type', 'at', 'duration', 'size', 'pan', 'brightness', 'pitch', 'direction'],
   clips: ['src', 'at', 'offset', 'duration', 'loop', 'gain', 'fadeIn', 'fadeOut'],
   mix: ['loudness', 'ceiling'],
@@ -296,6 +321,17 @@ function checkNames(score: Score): void {
       const hint = suggest(t.instrument, INSTRUMENT_NAMES, INSTRUMENT_ALIASES);
       throw new Error(`track ${t.id}: unknown instrument "${t.instrument}"${hint ? `; did you mean "${hint}"?` : ''}. Known: ${INSTRUMENT_NAMES.join(', ')}`);
     }
+    const sampled = t.instrument ? INSTRUMENTS[t.instrument]?.sampled : undefined;
+    const used = [t.articulation, ...t.notes.map((n) => n.articulation), ...t.patterns.map((p) => p.articulation), ...t.chords.map((c) => c.articulation)]
+      .filter((a): a is string => a !== undefined);
+    for (const a of used) {
+      if (!sampled) throw new Error(`track ${t.id}: articulation is for orchestral instruments; ${t.instrument} has none`);
+      const known = Object.keys(sampled.articulations);
+      if (!known.includes(a)) {
+        const hint = suggest(a, known, { legato: 'sustain', arco: 'sustain', long: 'sustain', short: 'staccato', pizz: 'pizzicato', trem: 'tremolo', accent: 'marcato', spic: 'spiccato' });
+        throw new Error(`track ${t.id}: ${t.instrument} has no articulation "${a}"${hint ? `; did you mean "${hint}"?` : ''}. Known: ${known.join(', ')}`);
+      }
+    }
   }
 }
 
@@ -305,6 +341,15 @@ export function parseScore(input: unknown): Score {
   }
   const parsed = ScoreSchema.safeParse(input);
   if (!parsed.success) throw new Error(formatZod(parsed.error));
-  checkNames(parsed.data);
-  return parsed.data;
+  const data = parsed.data;
+  const tempo = data.tempo ? makeTempo(data.tempo.bpm, data.tempo.meter, data.tempo.swing) : undefined;
+  const sections = data.sections.map((sec) => {
+    if (typeof sec.at === 'number') return { id: sec.id, at: sec.at };
+    if (!tempo) throw new Error(`section "${sec.id}": "${sec.at}" needs a tempo`);
+    const [bar, beat] = sec.at.split(':').map(Number);
+    return { id: sec.id, at: barBeatSeconds(bar, beat, tempo, `section "${sec.id}"`) };
+  });
+  const score: Score = { ...data, sections };
+  checkNames(score);
+  return score;
 }

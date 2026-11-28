@@ -60,7 +60,7 @@ export function makeTempo(bpm: number, meter: string, swing = 0): Tempo {
 /** Musical offset of bar:beat from a downbeat, in seconds. Bar and beat are 1-based. */
 export function barBeatSeconds(bar: number, beat: number, tempo: Tempo, label: string): number {
   if (bar < 1) throw new Error(`${label}: bar ${bar} is out of range; bars start at 1`);
-  if (beat < 1 || beat > tempo.beatsPerBar) {
+  if (beat < 1 || beat >= tempo.beatsPerBar + 1) {
     throw new Error(`${label}: beat ${beat} is outside ${tempo.meter} (beats are 1–${tempo.beatsPerBar})`);
   }
   return ((bar - 1) * tempo.beatsPerBar + (beat - 1)) * tempo.beatSec;

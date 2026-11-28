@@ -35,7 +35,8 @@ export type IssueCode =
   | 'dense-sfx'
   | 'voice-masked'
   | 'deep-limiting'
-  | 'sfx-clipped';
+  | 'sfx-clipped'
+  | 'pattern-fit';
 
 export interface Issue {
   code: IssueCode;
@@ -49,8 +50,30 @@ export interface CompiledNote {
   midi: number;
   velocity: number;
   drum?: DrumName;
+  /** Orchestral instruments: which articulation plays this note. */
+  articulation?: string;
   /** drum patterns and hand-written notes are checked for flat velocity. */
   source: 'note' | 'pattern' | 'drums' | 'chord';
+}
+
+/** A dynamics curve point, seconds and 0..1. Linear between points, flat outside. */
+export interface LevelPoint {
+  at: number;
+  level: number;
+}
+
+/** Level of a dynamics curve at time t. */
+export function levelAt(points: readonly LevelPoint[], t: number): number {
+  if (!points.length) return 0.62;
+  if (t <= points[0].at) return points[0].level;
+  for (let i = 1; i < points.length; i++) {
+    if (t < points[i].at) {
+      const a = points[i - 1];
+      const b = points[i];
+      return a.level + ((b.level - a.level) * (t - a.at)) / Math.max(1e-9, b.at - a.at);
+    }
+  }
+  return points[points.length - 1].level;
 }
 
 export interface CompiledSfx {
@@ -93,6 +116,8 @@ export interface CompiledTrack {
   lowCut?: number;
   tail: number;
   duck?: { by?: string; auto?: boolean; amount: number; release: number };
+  /** Track dynamics curve in seconds. Empty when the track has none. */
+  dynamics: LevelPoint[];
   notes: CompiledNote[];
   sfx: CompiledSfx[];
   clips: CompiledClip[];
@@ -167,8 +192,8 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
   const resolveTime = (value: number | string, label: string): number => {
     if (typeof value === 'number') return value;
     const s = value.trim();
-    const rel = /^([A-Za-z][A-Za-z0-9_-]*)@(\d+):(\d+)$/.exec(s);
-    const abs = /^(\d+):(\d+)$/.exec(s);
+    const rel = /^([A-Za-z][A-Za-z0-9_-]*)@(\d+):(\d+(?:\.\d+)?)$/.exec(s);
+    const abs = /^(\d+):(\d+(?:\.\d+)?)$/.exec(s);
     if (rel || abs) {
       if (!tempo) throw new Error(`${label}: "${s}" needs a tempo`);
       let origin = 0;
@@ -403,6 +428,12 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
     if (typeof pitch === 'number') {
       return info?.kind === 'drums' ? { midi: pitch, drum: drumFromMidi(pitch) } : { midi: pitch };
     }
+    const hits = info?.sampled?.hits;
+    if (hits) {
+      if (hits[pitch] !== undefined) return { midi: hits[pitch] };
+      const hint = suggest(pitch, Object.keys(hits), { 'bass drum': 'bass-drum', kick: 'bass-drum', crash: 'cymbals', gong: 'tamtam', 'wood-block': 'woodblock', bells: 'sleigh-bells' });
+      throw new Error(where(track, `unknown ${track.instrument} hit "${pitch}"${hint ? `; did you mean "${hint}"?` : ''}. Known: ${Object.keys(hits).join(', ')}`));
+    }
     if (DRUM_SET.has(pitch)) {
       if (info?.kind !== 'drums') throw new Error(where(track, `"${pitch}" is a drum hit. Use instrument "drums", or write a pitch like C4`));
       return { midi: DRUM_MIDI[pitch as DrumName], drum: pitch as DrumName };
@@ -438,12 +469,28 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       if (at >= contentEnd) continue;
       const duration = Math.min(lengthOf(note.duration, where(track, 'note duration'), fallback), contentEnd - at);
       const played = pitchOf(track, note.pitch, at);
-      notes.push({ at, duration, midi: played.midi, velocity: note.velocity, drum: played.drum, source: 'note' });
+      notes.push({ at, duration, midi: played.midi, velocity: note.velocity, drum: played.drum, articulation: note.articulation, source: 'note' });
     }
 
-    for (const pattern of track.patterns) {
+    for (const [pi, pattern] of track.patterns.entries()) {
       const grid = gridOf(pattern.grid, where(track, 'grid'));
       const regions = regionsOf(pattern.in, where(track, 'pattern'));
+      const cycle = cycleOfPattern(track, pattern);
+      const barSec = tempo ? tempo.beatsPerBar * tempo.beatSec : 0;
+      const fmt = (sec: number) => (barSec ? `${+(sec / barSec).toFixed(2)} bars` : `${sec.toFixed(2)}s`);
+      for (const region of regions) {
+        const len = region.end - region.start;
+        const ratio = len / cycle;
+        const frac = ratio - Math.round(ratio);
+        if (len > grid && Math.abs(frac) * cycle > grid * 0.5) {
+          issues.push({
+            code: 'pattern-fit',
+            track: track.id,
+            message: `${track.id}: pattern ${pi + 1} is ${fmt(cycle)} long but its region at ${region.start.toFixed(2)}s is ${fmt(len)}; it ${ratio < 1 ? 'is cut off' : 'restarts mid-phrase'}. Count the steps (one per ${typeof pattern.grid === 'string' ? pattern.grid : '1/16'})`,
+          });
+          break;
+        }
+      }
       if (pattern.steps) {
         if (info?.kind !== 'drums') throw new Error(where(track, 'steps are drum hits. Use a notes pattern ("1 . 5 .") or instrument "drums"'));
         for (const [name, text] of Object.entries(pattern.steps)) {
@@ -486,7 +533,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
             const duration = Math.min(event.cells * grid, region.end - at, contentEnd - at);
             if (duration <= 0.01) return;
             const played = pitchOf(track, event.token, at);
-            notes.push({ at, duration, midi: played.midi, velocity: shaped(i, grid), drum: played.drum, source: 'pattern' });
+            notes.push({ at, duration, midi: played.midi, velocity: shaped(i, grid), drum: played.drum, articulation: pattern.articulation, source: 'pattern' });
           });
         }
       }
@@ -494,6 +541,11 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
 
     const spans = timelines.get(track.id) ?? [];
     track.chords.forEach((entry, order) => {
+      const first = notes.length;
+      chordNotes(entry, order);
+      if (entry.articulation) for (let i = first; i < notes.length; i++) notes[i].articulation = entry.articulation;
+    });
+    function chordNotes(entry: Track['chords'][number], order: number): void {
       const style = entry.style;
       const mine = spans.filter((s) => s.order === order);
       const sounding = (at: number) => mine.find((s) => at >= s.start - 1e-6 && at < s.end - 1e-8);
@@ -548,7 +600,30 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
           }
         }
       }
-    });
+    }
+
+    // Articulation: note, then pattern or chord line, then track, then the instrument's default.
+    if (info?.sampled) {
+      for (const n of notes) n.articulation ??= track.articulation ?? info.sampled.defaultArticulation;
+    }
+
+    // Dynamics: the curve sets the level at each onset. A note's own velocity
+    // moves it from there (0.8, the default, means "as marked").
+    let dynamics: LevelPoint[] = [];
+    const curve = track.dynamics ?? (info?.kind === 'sampled' ? score.dynamics : undefined);
+    if (curve !== undefined) {
+      dynamics = typeof curve === 'number'
+        ? [{ at: 0, level: curve }]
+        : curve
+          .map((d) => ({ at: resolveTime(d.at, where(track, 'dynamics')), level: d.level }))
+          .sort((a, b) => a.at - b.at);
+      for (const n of notes) {
+        if (n.drum) continue;
+        // Chord notes follow the curve exactly; written notes and patterns keep their accent shape.
+        const offset = n.source === 'chord' ? 0 : (n.velocity - 0.8) * 0.6;
+        n.velocity = Math.min(1, Math.max(0.02, levelAt(dynamics, n.at) + offset));
+      }
+    }
 
     const typeCount = new Map<SfxName, number>();
     for (const e of track.sfx) typeCount.set(e.type, (typeCount.get(e.type) ?? 0) + (Array.isArray(e.at) ? e.at.length : 1));
@@ -595,7 +670,8 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       };
     });
 
-    if (key && info?.kind !== 'drums') {
+    const unpitched = info?.kind === 'drums' || !!info?.sampled?.hits || track.instrument === 'timpani';
+    if (key && !unpitched) {
       const outside = notes.filter((n) => !n.drum && !inKey(n.midi, key));
       if (outside.length) {
         issues.push({
@@ -605,7 +681,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
         });
       }
     }
-    if (info && info.kind !== 'drums') {
+    if (info && info.kind !== 'drums' && !info.sampled?.hits) {
       const out = notes.filter((n) => n.midi < info.range[0] || n.midi > info.range[1]);
       if (out.length) {
         issues.push({
@@ -616,7 +692,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       }
     }
     const played = notes.filter((n) => n.source === 'note' || n.source === 'drums');
-    if (played.length >= 8) {
+    if (played.length >= 8 && !dynamics.length) {
       const lo = Math.min(...played.map((n) => n.velocity));
       const hi = Math.max(...played.map((n) => n.velocity));
       if (hi - lo < 0.05) {
@@ -651,6 +727,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       lowCut: info?.lowCut,
       tail: info?.tail ?? (track.sfx.length ? 1 : 0.2),
       duck,
+      dynamics,
       notes,
       sfx,
       clips,

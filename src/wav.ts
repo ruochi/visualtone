@@ -26,13 +26,18 @@ export function encodeWav(l: Float32Array, r: Float32Array, sampleRate: number):
 export interface DecodedWav {
   sampleRate: number;
   channels: Float32Array[];
+  /** First loop from a `smpl` chunk, in frames, end inclusive. */
+  loop?: { start: number; end: number };
 }
 
-/** Reads 16/24/32-bit PCM and 32-bit float WAV. */
+/** Reads 16/24/32-bit PCM and 32-bit float WAV, and the loop points of a `smpl` chunk. */
 export function decodeWav(buf: Buffer): DecodedWav {
   if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') throw new Error('Not a WAV file');
   let pos = 12;
   let format = 0, channels = 0, sampleRate = 0, bits = 0;
+  let data: { body: number; size: number } | undefined;
+  let loop: DecodedWav['loop'];
+  // Sample libraries often put `smpl` after `data`, so read every chunk first.
   while (pos + 8 <= buf.length) {
     const id = buf.toString('ascii', pos, pos + 4);
     const size = buf.readUInt32LE(pos + 4);
@@ -44,24 +49,33 @@ export function decodeWav(buf: Buffer): DecodedWav {
       bits = buf.readUInt16LE(body + 14);
       if (format === 0xfffe) format = buf.readUInt16LE(body + 24);
     } else if (id === 'data') {
-      const bytes = bits / 8;
-      const frames = Math.floor(Math.min(size, buf.length - body) / (bytes * channels));
-      const out = Array.from({ length: channels }, () => new Float32Array(frames));
-      for (let f = 0; f < frames; f++) {
-        for (let c = 0; c < channels; c++) {
-          const o = body + (f * channels + c) * bytes;
-          let v: number;
-          if (format === 3 && bits === 32) v = buf.readFloatLE(o);
-          else if (bits === 16) v = buf.readInt16LE(o) / 32768;
-          else if (bits === 24) v = buf.readIntLE(o, 3) / 8388608;
-          else if (bits === 32) v = buf.readInt32LE(o) / 2147483648;
-          else throw new Error(`Unsupported WAV: ${bits}-bit format ${format}`);
-          out[c][f] = v;
-        }
+      data = { body, size };
+    } else if (id === 'smpl' && size >= 60 && body + 60 <= buf.length) {
+      const loops = buf.readUInt32LE(body + 28);
+      if (loops > 0) {
+        const start = buf.readUInt32LE(body + 36 + 8);
+        const end = buf.readUInt32LE(body + 36 + 12);
+        if (end > start) loop = { start, end };
       }
-      return { sampleRate, channels: out };
     }
     pos = body + size + (size % 2);
   }
-  throw new Error('WAV has no data chunk');
+  if (!data) throw new Error('WAV has no data chunk');
+  const { body, size } = data;
+  const bytes = bits / 8;
+  const frames = Math.floor(Math.min(size, buf.length - body) / (bytes * channels));
+  const out = Array.from({ length: channels }, () => new Float32Array(frames));
+  for (let f = 0; f < frames; f++) {
+    for (let c = 0; c < channels; c++) {
+      const o = body + (f * channels + c) * bytes;
+      let v: number;
+      if (format === 3 && bits === 32) v = buf.readFloatLE(o);
+      else if (bits === 16) v = buf.readInt16LE(o) / 32768;
+      else if (bits === 24) v = buf.readIntLE(o, 3) / 8388608;
+      else if (bits === 32) v = buf.readInt32LE(o) / 2147483648;
+      else throw new Error(`Unsupported WAV: ${bits}-bit format ${format}`);
+      out[c][f] = v;
+    }
+  }
+  return loop ? { sampleRate, channels: out, loop } : { sampleRate, channels: out };
 }

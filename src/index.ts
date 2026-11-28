@@ -1,6 +1,15 @@
 export * from './schema.js';
 export * from './dsp.js';
-export { compile, type CompiledNote, type CompiledScore, type CompiledSfx, type CompiledTrack, type Issue, type IssueCode } from './compile.js';
+export { compile, levelAt, type CompiledNote, type CompiledScore, type CompiledSfx, type CompiledTrack, type Issue, type IssueCode, type LevelPoint } from './compile.js';
+export { ORCHESTRA, DYNAMICS, PERCUSSION_HITS, SONATINA, type SampledSpec } from './orchestra.js';
+export { SampleLibrary, MissingSample, defaultLibraryDir, type LibraryOptions } from './library.js';
+export { prepareSamples, sampledInstrument, usesSamples } from './sampled.js';
+export { SfzPlayer, type LoadedSample, type SampleLoader } from './sampler.js';
+export { parseSfz, preprocess, type SfzInstrument, type SfzRegion } from './sfz.js';
+export { decodeFlac } from './flac.js';
+export { analyze, formatAnalysis, type Analysis, type TrackAnalysis } from './analyze.js';
+export { catalog, type CatalogEntry } from './catalog.js';
+export { hall } from './effects.js';
 export {
   DRUM_NAMES,
   INSTRUMENT_NAMES,

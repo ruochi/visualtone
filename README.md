@@ -1,13 +1,45 @@
 # visualtone
 
-Render music and sound effects from a JSON score. This is the lite engine: one runtime dependency (zod), no native modules. It sounds like a simple synth, not a studio. The format is the part that has to be right, because models, examples and later engines all write it.
+Render music and sound effects from a JSON score. One runtime dependency (zod), no native modules, Node 22.
+
+Two kinds of instrument share one score format:
+
+- **Lite synths** (`drums`, `bass`, `epiano`, `pad`, `lead`, …). Built in, instant, and they sound like a simple synth. Good for electronic music and video beds.
+- **Sampled orchestra** (`violins`, `cellos`, `horns`, `flutes`, `timpani`, `harp`, `choir`, …). Real recordings from [Sonatina Symphonic Orchestra](https://github.com/peastman/sso), played by a built-in SFZ sampler. The samples a score needs are downloaded on first use and cached.
+
+The format is written for language models: bars and beats, chord symbols, patterns, articulations, dynamic marks. A model writes the score, renders it, reads an analysis of the result, and revises.
 
 ```bash
 npm install
-npm run example        # writes out/funk.wav, 16 bars of electro-funk
+npm run example       # out/funk.wav: 16 bars of electro-funk, lite synths
+npm run example:orchestra    # out/orchestra.wav: 36 bars for full orchestra (downloads about 70 MB of samples once)
 ```
 
-Needs Node 22.
+## For AI models
+
+```bash
+npx visualtone guide    # how to write a score: format, orchestration rules, a full example
+npx visualtone instruments     # names, ranges, articulations
+npx visualtone validate score.json
+npx visualtone render score.json out.wav
+```
+
+`render` prints what a model cannot hear: loudness per section, each track's level in each section, spectrum balance, stereo width, and notes outside the key or an instrument's range.
+
+```
+timeline: intro -25dB | theme -25dB | answer -22dB | build -20dB | climax -17dB | coda -25dB
+tracks (dB in each segment: intro, theme, answer, build, climax, coda; -- is silent):
+  vln1    violins     53 notes  E4-A5   -28 -26 -46 -23 -23 -35   -25 dB avg, 18% of mix
+  hn      horns       26 notes  E3-F4    --  -- -25 -48 -23 -49   -24 dB avg, 12% of mix
+```
+
+The same four commands are MCP tools (`guide`, `instruments`, `validate`, `render`), over stdio with no extra dependency:
+
+```bash
+claude mcp add visualtone -- npx visualtone mcp
+```
+
+[GUIDE.md](GUIDE.md) is the text a model should read first. The rest of this README is the reference.
 
 ## Score
 
@@ -59,7 +91,7 @@ Every start is `at`. Every length is `duration`. Both accept the same kinds of v
 | `3.25` | seconds |
 | `"groove"` | the start of that section |
 | `"groove@2:3"` | bar 2, beat 3 inside the section (1-based, as in a DAW) |
-| `"5:1"` | bar 5, beat 1 from the start of the piece |
+| `"5:1"`, `"5:2.5"` | bar 5, beat 1 from the start of the piece. Beats may be fractional |
 | `"1/8"`, `"1/4."`, `"2bar"` | a note length, a dotted length, or whole bars. A number is still seconds |
 
 Hit points (a whoosh, an accent on a cut) should be seconds. Notes inside the music should be bars and beats. The two mix freely. `swing` delays every other 16th by that fraction of a 16th (`0.12` is a light shuffle, `0` is straight).
@@ -189,6 +221,35 @@ Names stay put when the synth changes. Each one has a range (the report flags no
 | harmony | `piano` `epiano` `organ` `pad` `strings` |
 | melody | `pluck` `lead` `bell` `marimba` |
 
+### Orchestra (sampled)
+
+| family | names |
+| --- | --- |
+| strings | `violins` `violins2` `violas` `cellos` `basses`, solo `violin` `cello` |
+| woodwinds | `flutes` `oboes` `clarinets` `bassoons`, solo `piccolo` `flute` `oboe` `clarinet` |
+| brass | `horns` `trumpets` `trombones` `tuba`, solo `horn` `trumpet` |
+| percussion | `timpani` `percussion` `glockenspiel` `xylophone` `chimes` |
+| other | `harp` `celesta` `grand-piano` `choir` |
+
+They sit at a standard seating position and go into a hall reverb. Three fields are for them:
+
+```json
+{
+  "id": "vln", "instrument": "violins",
+  "articulation": "staccato",
+  "dynamics": [{ "at": "1:1", "level": "p" }, { "at": "9:1", "level": "ff" }],
+  "notes": [{ "at": "9:1", "pitch": "A5", "duration": "2bar", "articulation": "tremolo", "velocity": "ff" }]
+}
+```
+
+- `articulation` on a track, a pattern, a chord line or a note: `sustain` `marcato` `staccato` `pizzicato` `tremolo` `spiccato`, and `roll` for timpani. Each instrument has its own list (`visualtone instruments`).
+- `dynamics` is a level or a curve over time, as 0–1 or `ppp`…`fff`. It picks the recorded dynamic layer at each note's start and rides held notes, so a crescendo under a long note works. A `dynamics` on the score applies to every orchestral track without its own.
+- `velocity` also takes a dynamic mark.
+
+`percussion` takes named hits as the pitch (`cymbals`, `tamtam`, `bass-drum`, `snare`, `triangle`, …). Pitch is always the sounding pitch, including glockenspiel and xylophone.
+
+Samples are fetched from the Sonatina repository at a pinned commit into `~/.cache/visualtone` (or `$VISUALTONE_SAMPLES`). A score downloads only the notes it plays: usually 20–100 MB of the 1.5 GB library. The samples are under Creative Commons Sampling Plus 1.0; credit "Sonatina Symphonic Orchestra" when you publish music made with them.
+
 ## Mix
 
 `mix.loudness` (default -16 LUFS, K-weighted, channels summed) and `mix.ceiling` (default -1 dBFS, peak limiter) are the only mix fields.
@@ -212,6 +273,7 @@ A kick pump, or yielding around an impact, is not a score field. `processTrack` 
 | `sfx-clipped` | the sound starts before 0, because `at` is the peak or the end |
 | `voice-masked` | while the voice is speaking, the music is much louder around 2.5 kHz |
 | `deep-limiting` | the limiter took more than 8 dB off the peaks |
+| `pattern-fit` | a pattern's length does not divide its section, so it is cut off or restarts mid-phrase |
 
 `validate` prints the issues that can be seen without rendering. `out-of-key`, range, flat velocity, crowded and clipped effects are in that list. Masking and limiting show up after `render`.
 
@@ -230,15 +292,41 @@ const { left, right, report, envelopes } = render(parseScore(scoreObject), { env
 
 `envelopes: true` returns one level per track, including tracks that are silent, the same length as `left`. The level is linear amplitude after ducking and after the loudness-match gain. It is not peak-normalized, so a track reads lower while it yields. Onset times come from `compile()`.
 
+Orchestral instruments need the sample library. `prepareSamples` downloads what the score plays; `render` itself stays synchronous:
+
+```ts
+import { analyze, formatAnalysis, parseScore, prepareSamples, render, SampleLibrary } from 'visualtone'
+
+const score = parseScore(scoreObject)
+const samples = new SampleLibrary()
+await prepareSamples(score, samples)
+const result = render(score, { samples, envelopes: true })
+console.log(formatAnalysis(analyze(score, result)))
+```
+
+The sampler works on its own too: `parseSfz`, `preprocess` and `SfzPlayer` read and play any SFZ instrument that uses WAV or FLAC samples (`decodeFlac` is included).
+
 `render` takes `instruments`, a function from a track to `{ renderNote(note, midi, ctx) }`. Return nothing to keep the lite synth. `processTrack` and `processMaster` see the buffers and may edit them in place. This is how a better engine plugs in without a different score.
 
 ## CLI
 
 ```bash
-npx visualtone render score.json out.wav
+npx visualtone render score.json out.wav   # downloads the samples it needs, prints the analysis
 npx visualtone validate score.json
+npx visualtone samples score.json          # only download
+npx visualtone instruments [--json]
+npx visualtone guide
+npx visualtone mcp
+```
+
+## Checks
+
+```bash
+npm test   # no network: synthetic samples and a FLAC fixture
+node scripts/check-pitch.mjs    # every orchestral note against its expected pitch (downloads samples)
+node scripts/calibrate-orchestra.mjs   # level of each instrument at mf
 ```
 
 ## License
 
-MIT
+MIT for the code. The orchestral samples are not part of this package; they are downloaded from Sonatina Symphonic Orchestra under its own license (Creative Commons Sampling Plus 1.0).

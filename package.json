@@ -1,7 +1,7 @@
 {
   "name": "visualtone",
-  "version": "0.4.1",
-  "description": "Lite music and sound-effect synthesis from JSON scores",
+  "version": "0.5.0",
+  "description": "Music and sound effects from JSON scores: lite synths and a sampled orchestra, with a CLI and MCP server for AI models",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -14,14 +14,31 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "README.md",
+    "GUIDE.md",
+    "LICENSE",
+    "examples"
+  ],
   "scripts": {
     "build": "tsc",
     "prepare": "tsc",
     "test": "tsc && node --test \"dist/**/*.test.js\"",
-    "example": "tsc && node examples/make-funk.mjs && node dist/cli.js render examples/funk.json out/funk.wav"
+    "example": "tsc && node examples/make-funk.mjs && node dist/cli.js render examples/funk.json out/funk.wav",
+    "example:orchestra": "tsc && node dist/cli.js render examples/orchestra.json out/orchestra.wav"
   },
-  "keywords": ["audio", "synthesis", "music", "sfx", "json"],
+  "keywords": [
+    "audio",
+    "synthesis",
+    "music",
+    "orchestra",
+    "sfz",
+    "sampler",
+    "mcp",
+    "sfx",
+    "json"
+  ],
   "license": "MIT",
   "dependencies": {
     "zod": "3.25.76"

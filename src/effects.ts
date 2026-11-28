@@ -94,15 +94,142 @@ export function limit(l: Float32Array, r: Float32Array, ceilingDb: number, sampl
     const p = Math.max(Math.abs(l[i]), Math.abs(r[i]));
     need[i] = p > ceiling ? ceiling / p : 1;
   }
+  // Sliding-window minimum over [i, i + look) with a monotonic deque: O(n).
+  const dq = new Int32Array(n + 1);
+  let head = 0;
+  let tail = 0;
+  let pushed = 0;
   let gain = 1;
   let maxReduction = 0;
   for (let i = 0; i < n; i++) {
-    let target = 1;
-    for (let k = i; k < Math.min(n, i + look); k++) if (need[k] < target) target = need[k];
+    const until = Math.min(n, i + look);
+    while (pushed < until) {
+      while (tail > head && need[dq[tail - 1]] >= need[pushed]) tail--;
+      dq[tail++] = pushed++;
+    }
+    while (dq[head] < i) head++;
+    const target = need[dq[head]];
     gain = target < gain ? target : target - (target - gain) * release;
     l[i] *= gain;
     r[i] *= gain;
     maxReduction = Math.max(maxReduction, -20 * Math.log10(gain));
   }
   return maxReduction;
+}
+
+/**
+ * Concert-hall reverb: early reflections from a tapped delay, then an 8-line
+ * feedback delay network (Householder matrix) with per-line damping and slow
+ * delay modulation, so long tails stay smooth on sustained strings.
+ * Wet only. `decay` is RT60 in seconds; `predelay` in seconds.
+ */
+export function hall(
+  inL: Float32Array,
+  inR: Float32Array,
+  sampleRate: number,
+  opts: { decay?: number; predelay?: number; damping?: number; early?: number } = {},
+): [Float32Array, Float32Array] {
+  const decay = opts.decay ?? 2.4;
+  const predelay = Math.round((opts.predelay ?? 0.022) * sampleRate);
+  const dampHz = opts.damping ?? 5500;
+  const earlyGain = opts.early ?? 0.5;
+  const n = inL.length;
+  const outL = new Float32Array(n);
+  const outR = new Float32Array(n);
+
+  // Early reflections: taps (ms, gain, side).
+  const taps: [number, number, number][] = [
+    [7.1, 0.62, -0.8], [11.3, 0.55, 0.7], [17.9, 0.5, -0.4], [23.4, 0.44, 0.9],
+    [29.8, 0.4, -0.95], [37.2, 0.34, 0.3], [43.9, 0.3, -0.2], [52.6, 0.26, 0.6],
+    [61.1, 0.22, -0.7], [70.4, 0.18, 0.85],
+  ];
+  const erMax = Math.ceil((80 / 1000) * sampleRate) + predelay + 2;
+  const tapD = taps.map(([ms]) => predelay + Math.round((ms / 1000) * sampleRate));
+  const tapL = taps.map(([, g, side]) => g * (1 - side) * 0.5);
+  const tapR = taps.map(([, g, side]) => g * (1 + side) * 0.5);
+  const erBuf = new Float32Array(erMax);
+  // FDN
+  const lens = [1433, 1601, 1867, 2053, 2251, 2399, 2617, 2797].map((x) => Math.round((x * sampleRate) / 44100));
+  const lines = lens.map((l) => new Float32Array(l + 64));
+  const idx = new Array(8).fill(0);
+  const gains = lens.map((l) => 10 ** ((-3 * l) / (decay * sampleRate)));
+  const lp = new Float64Array(8);
+  const dampA = 1 - Math.exp((-2 * Math.PI * dampHz) / sampleRate);
+  const modPhase = lens.map((_, i) => i * 0.77);
+  const modRate = (2 * Math.PI * 0.3) / sampleRate;
+  const modDepth = 6;
+  const modOff = new Float64Array(8);
+  // Input diffusion: 4 allpasses on the mono feed.
+  const apLens = [142, 107, 379, 277].map((x) => Math.round((x * sampleRate) / 44100));
+  const aps = apLens.map((l) => ({ buf: new Float32Array(l), i: 0 }));
+  const hpState = [0, 0];
+  const hpA = Math.exp((-2 * Math.PI * 120) / sampleRate);
+  let er = 0;
+  const x = new Float64Array(8);
+  for (let i = 0; i < n; i++) {
+    const mono = (inL[i] + inR[i]) * 0.5;
+    erBuf[er] = mono;
+    let eL = 0;
+    let eR = 0;
+    for (let t = 0; t < tapD.length; t++) {
+      let j = er - tapD[t];
+      if (j < 0) j += erMax;
+      const v = erBuf[j];
+      eL += v * tapL[t];
+      eR += v * tapR[t];
+    }
+    let pj = er - predelay;
+    if (pj < 0) pj += erMax;
+    let feed = erBuf[pj];
+    er = er + 1 === erMax ? 0 : er + 1;
+    for (const ap of aps) {
+      const b = ap.buf[ap.i];
+      const y = -0.6 * feed + b;
+      ap.buf[ap.i] = feed + 0.6 * y;
+      ap.i = (ap.i + 1) % ap.buf.length;
+      feed = y;
+    }
+    // Read delayed outputs with modulated fractional delay.
+    let sum = 0;
+    // Modulation is slow (0.3 Hz): update its sine every 32 samples.
+    if ((i & 31) === 0) for (let k = 0; k < 8; k++) {
+      modPhase[k] += modRate * 32 * (1 + k * 0.13);
+      modOff[k] = lens[k] - modDepth - 1 + Math.sin(modPhase[k]) * modDepth;
+    }
+    for (let k = 0; k < 8; k++) {
+      const line = lines[k];
+      const len = line.length;
+      let pos = idx[k] - modOff[k];
+      if (pos < 0) pos += len;
+      const j = pos | 0;
+      const f = pos - j;
+      const a = line[j];
+      const b = line[j + 1 === len ? 0 : j + 1];
+      let v = a + (b - a) * f;
+      lp[k] += dampA * (v - lp[k]);
+      v = lp[k] * gains[k];
+      x[k] = v;
+      sum += v;
+    }
+    const h = (2 / 8) * sum;
+    let tl = 0;
+    let tr = 0;
+    for (let k = 0; k < 8; k++) {
+      const len = lines[k].length;
+      lines[k][idx[k]] = x[k] - h + feed * 0.35;
+      idx[k] = idx[k] + 1 === len ? 0 : idx[k] + 1;
+      if (k % 2 === 0) tl += x[k];
+      else tr += x[k];
+    }
+    let wl = eL * earlyGain + tl * 0.45;
+    let wr = eR * earlyGain + tr * 0.45;
+    // Take the boom out of the tail.
+    hpState[0] = hpA * hpState[0] + (1 - hpA) * wl;
+    hpState[1] = hpA * hpState[1] + (1 - hpA) * wr;
+    wl -= hpState[0];
+    wr -= hpState[1];
+    outL[i] = wl;
+    outR[i] = wr;
+  }
+  return [outL, outR];
 }

@@ -4,6 +4,7 @@
  * so a score that only names instruments is already balanced.
  */
 import { type Adsr, Osc, Svf, adsrAt, midiToHz, type Wave } from './dsp.js';
+import { ORCHESTRA, type SampledSpec } from './orchestra.js';
 
 export const DRUM_NAMES = ['kick', 'snare', 'clap', 'rim', 'hat', 'openhat', 'tom-low', 'tom-mid', 'tom-high', 'crash', 'ride', 'shaker'] as const;
 export type DrumName = (typeof DRUM_NAMES)[number];
@@ -47,7 +48,7 @@ export interface SynthPreset {
 }
 
 export interface InstrumentInfo {
-  kind: 'synth' | 'drums';
+  kind: 'synth' | 'drums' | 'sampled';
   /** Playable midi range. Notes outside it are reported, not moved. */
   range: [number, number];
   /** Where chord degrees sit when the part doesn't name an octave. */
@@ -63,6 +64,8 @@ export interface InstrumentInfo {
   lowCut?: number;
   tail: number;
   synth?: SynthPreset;
+  /** Sampled instruments: which SFZ file plays each articulation. */
+  sampled?: SampledSpec;
 }
 
 const synth = (p: SynthPreset): SynthPreset => p;
@@ -96,6 +99,7 @@ export const INSTRUMENTS: Record<string, InstrumentInfo> = {
   lead: { kind: 'synth', range: [48, 88], center: 72, gain: -5, pan: 0.2, space: 0.3, vocalDip: 0.22, tail: 0.25, synth: PRESETS.lead },
   bell: { kind: 'synth', range: [60, 96], center: 84, gain: -12, pan: -0.32, space: 0.4, vocalDip: 0.12, tail: 1, synth: PRESETS.bell },
   marimba: { kind: 'synth', range: [48, 84], center: 60, gain: -7, pan: 0.14, space: 0.22, vocalDip: 0.14, tail: 0.2, synth: PRESETS.marimba },
+  ...ORCHESTRA,
 };
 
 export const INSTRUMENT_NAMES = Object.keys(INSTRUMENTS);
@@ -109,8 +113,26 @@ export const INSTRUMENT_ALIASES: Record<string, string> = {
   'synth bass': 'synth-bass',
   drum: 'drums',
   kit: 'drums',
-  violin: 'strings',
   guitar: 'pluck',
+  'violins1': 'violins',
+  'violin1': 'violins',
+  'violin2': 'violins2',
+  'first-violins': 'violins',
+  'second-violins': 'violins2',
+  viola: 'violas',
+  celli: 'cellos',
+  'double-bass': 'basses',
+  contrabass: 'basses',
+  'french-horn': 'horns',
+  'french-horns': 'horns',
+  trombone: 'trombones',
+  bassoon: 'bassoons',
+  'concert-harp': 'harp',
+  celeste: 'celesta',
+  glock: 'glockenspiel',
+  chorus: 'choir',
+  timpanis: 'timpani',
+  timp: 'timpani',
 };
 
 export interface PlayNote {

@@ -4,13 +4,15 @@
  */
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { compile, type CompiledScore, type CompiledTrack, type Issue } from './compile.js';
+import { compile, type CompiledScore, type CompiledTrack, type Issue, type LevelPoint } from './compile.js';
 import { dbToGain, gainToDb, OnePole, rng, Svf } from './dsp.js';
-import { limit, reverb } from './effects.js';
+import { hall, limit, reverb } from './effects.js';
 import { INSTRUMENTS, renderDrumNote, renderSynthNote, type InstrumentInfo } from './instruments.js';
 import type { Score, Track } from './schema.js';
 import { renderSfx } from './sfx.js';
 import { type DecodedWav, decodeWav } from './wav.js';
+import type { SampleLibrary } from './library.js';
+import { sampledInstrument } from './sampled.js';
 
 export type Stereo = [Float32Array, Float32Array];
 
@@ -19,6 +21,8 @@ export interface NoteContext {
   rand: () => number;
   track: Track;
   brightness: number;
+  /** The track's dynamics curve in seconds, empty when it has none. */
+  dynamics: LevelPoint[];
 }
 
 export interface Instrument {
@@ -36,6 +40,8 @@ export interface ClipBuffer {
 
 export interface RenderOptions {
   instruments?: InstrumentResolver;
+  /** Sample library for orchestral instruments. Call `prepareSamples` first so the files are on disk. */
+  samples?: SampleLibrary;
   /** Base directory for clip paths. */
   baseDir?: string;
   /** In-memory clips. Keys match `src` in the score, so nothing is read from disk. */
@@ -88,10 +94,20 @@ function hash(s: string): number {
 export function liteInstrument(track: Track): Instrument {
   const info: InstrumentInfo | undefined = track.instrument ? INSTRUMENTS[track.instrument] : undefined;
   if (!info) throw new Error(`track ${track.id}: unknown instrument "${track.instrument ?? ''}"`);
+  if (info.kind === 'sampled') throw new Error(`track ${track.id}: ${track.instrument} is sampled; it needs a sample library`);
   if (info.kind === 'drums') {
     return { tail: info.tail, renderNote: (n, _m, c) => renderDrumNote(n, c) };
   }
   return { tail: info.tail, renderNote: (n, m, c) => renderSynthNote(info, n, m, c) };
+}
+
+function sampledOrLite(track: Track, samples: SampleLibrary | undefined): Instrument {
+  const info = track.instrument ? INSTRUMENTS[track.instrument] : undefined;
+  if (info?.kind === 'sampled') {
+    if (!samples) throw new Error(`track ${track.id}: ${track.instrument} is a sampled instrument. Pass render({ samples }) after prepareSamples(), or use the CLI`);
+    return sampledInstrument(track, samples)!;
+  }
+  return liteInstrument(track);
 }
 
 function resample(x: Float32Array, from: number, to: number): Float32Array {
@@ -322,9 +338,10 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
   const { buffers: clipBuffers, lengths } = loadScoreClips(score, opts);
   const compiled: CompiledScore = compile(score, { clipLengths: lengths });
   const sr = compiled.sampleRate;
+  const orchestral = compiled.tracks.some((t) => t.instrument && INSTRUMENTS[t.instrument]?.kind === 'sampled' && t.notes.length);
   const tail = compiled.fixedDuration !== undefined
     ? 0
-    : Math.max(0.05, ...compiled.tracks.map((t) => t.tail), compiled.tracks.some((t) => t.space > 0.01) ? 1.1 : 0);
+    : Math.max(0.05, ...compiled.tracks.map((t) => t.tail), compiled.tracks.some((t) => t.space > 0.01) ? (orchestral ? 2.6 : 1.1) : 0);
   const duration = (compiled.fixedDuration ?? compiled.contentEnd) + tail;
   const n = Math.max(1, Math.ceil(duration * sr));
   const issues: Issue[] = [...compiled.issues];
@@ -333,8 +350,8 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
     const buf: Stereo = [new Float32Array(n), new Float32Array(n)];
     const rand = rng(compiled.seed ^ hash(track.id));
     const plays = track.notes.length > 0;
-    const inst = plays ? (opts.instruments?.(track.source) ?? liteInstrument(track.source)) : undefined;
-    const ctx: NoteContext = { sampleRate: sr, rand, track: track.source, brightness: track.brightness };
+    const inst = plays ? (opts.instruments?.(track.source) ?? sampledOrLite(track.source, opts.samples)) : undefined;
+    const ctx: NoteContext = { sampleRate: sr, rand, track: track.source, brightness: track.brightness, dynamics: track.dynamics };
     for (const note of track.notes) {
       const audio = inst!.renderNote(note, note.midi, ctx);
       addPanned(buf, audio, Math.round(note.at * sr), 0);
@@ -427,7 +444,8 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
     }
   });
   if (compiled.tracks.some((t) => t.space > 0)) {
-    const [wl, wr] = reverb(rvIn[0], rvIn[1], 0.55, 0.48, sr);
+    // Sampled orchestra goes into a hall; lite synths keep the small plate-like Freeverb.
+    const [wl, wr] = orchestral ? hall(rvIn[0], rvIn[1], sr, { decay: 2.3, predelay: 0.024 }) : reverb(rvIn[0], rvIn[1], 0.55, 0.48, sr);
     for (let i = 0; i < n; i++) {
       mix[0][i] += wl[i];
       mix[1][i] += wr[i];
