@@ -156,9 +156,10 @@ export function hall(
   const lp = new Float64Array(8);
   const dampA = 1 - Math.exp((-2 * Math.PI * dampHz) / sampleRate);
   const modPhase = lens.map((_, i) => i * 0.77);
-  const modRate = (2 * Math.PI * 0.3) / sampleRate;
-  const modDepth = 6;
-  const modOff = new Float64Array(8);
+  // Sub-sample ultra-slow drift (0.08 Hz, ±0.35 samples, updated every 4 samples) eliminates chorus pitch warble.
+  const modRate = (2 * Math.PI * 0.08) / sampleRate;
+  const modDepth = 0.35;
+  const modOff = Float64Array.from({ length: 8 }, (_, k) => lens[k] - modDepth - 1 + Math.sin(modPhase[k]) * modDepth);
   // Input diffusion: 4 allpasses on the mono feed.
   const apLens = [142, 107, 379, 277].map((x) => Math.round((x * sampleRate) / 44100));
   const aps = apLens.map((l) => ({ buf: new Float32Array(l), i: 0 }));
@@ -189,11 +190,10 @@ export function hall(
       ap.i = (ap.i + 1) % ap.buf.length;
       feed = y;
     }
-    // Read delayed outputs with modulated fractional delay.
+    // Read delayed outputs with ultra-gentle sub-sample fractional delay.
     let sum = 0;
-    // Modulation is slow (0.3 Hz): update its sine every 32 samples.
-    if ((i & 31) === 0) for (let k = 0; k < 8; k++) {
-      modPhase[k] += modRate * 32 * (1 + k * 0.13);
+    if ((i & 3) === 0) for (let k = 0; k < 8; k++) {
+      modPhase[k] += modRate * 4 * (1 + k * 0.09);
       modOff[k] = lens[k] - modDepth - 1 + Math.sin(modPhase[k]) * modDepth;
     }
     for (let k = 0; k < 8; k++) {
