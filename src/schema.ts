@@ -7,6 +7,7 @@
  * what to write instead.
  */
 import { z, type ZodError } from 'zod';
+import { GROOVE_NAMES } from './grooves.js';
 import { DRUM_NAMES, INSTRUMENT_ALIASES, INSTRUMENT_NAMES, INSTRUMENTS } from './instruments.js';
 import { DYNAMICS } from './orchestra.js';
 import { SFX_NAMES } from './sfx.js';
@@ -89,25 +90,46 @@ const InSchema = z.union([
   z.object({ from: z.string().min(1), to: z.string().min(1) }).strict(),
 ]);
 
+export const CHORD_STYLES = [
+  'pad',
+  'block',
+  'stab',
+  'strum',
+  'fingerpick',
+  'offbeat',
+  'arp-up',
+  'arp-down',
+  'arp-updown',
+] as const;
+export type ChordStyle = (typeof CHORD_STYLES)[number];
+
 export const PatternSchema = z
   .object({
     in: InSchema.optional(),
     grid: z.union([z.string().min(1), z.number().positive()]).optional(),
+    groove: z.enum(GROOVE_NAMES).optional(),
     steps: z.record(z.string(), z.string()).optional(),
     notes: z.string().optional(),
     articulation: ArticulationSchema.optional(),
   })
   .strict()
-  .refine((p) => Number(p.steps !== undefined) + Number(p.notes !== undefined) === 1, {
-    message: 'a pattern needs steps (drums) or notes (a pitched line), and not both',
-  });
+  .refine(
+    (p) => {
+      const hasDrum = p.steps !== undefined || p.groove !== undefined;
+      const hasNotes = p.notes !== undefined;
+      return Number(hasDrum) + Number(hasNotes) === 1;
+    },
+    {
+      message: 'a pattern needs groove/steps (drums) or notes (a pitched line), and not both',
+    },
+  );
 
 export const ChordSchema = z
   .object({
     in: InSchema.optional(),
     progression: z.string().min(1),
     per: z.union([z.string().min(1), z.number().positive()]).optional(),
-    style: z.enum(['pad', 'block', 'stab', 'strum', 'arp-up', 'arp-down', 'arp-updown']).default('block'),
+    style: z.enum(CHORD_STYLES).default('block'),
     rhythm: z.string().optional(),
     register: z.string().optional(),
     voicing: z.enum(['close', 'open', 'spread']).default('close'),
@@ -197,7 +219,7 @@ const FIELD_ALIASES: Record<string, Record<string, string>> = {
     t: 'at', time: 'at', start: 'at', len: 'duration', length: 'duration', size: 'velocity', vel: 'velocity', note: 'pitch',
     dynamic: 'velocity', dynamics: 'velocity', technique: 'articulation', style: 'articulation',
   },
-  patterns: { pattern: 'notes', sequence: 'steps', section: 'in', technique: 'articulation' },
+  patterns: { pattern: 'notes', sequence: 'steps', beat: 'groove', preset: 'groove', section: 'in', technique: 'articulation' },
   chords: { chords: 'progression', chord: 'progression', section: 'in', length: 'per', technique: 'articulation' },
   dynamics: { t: 'at', time: 'at', value: 'level', dynamic: 'level', velocity: 'level' },
   sfx: { sfx: 'type', name: 'type', t: 'at', time: 'at', start: 'at', velocity: 'size', len: 'duration', length: 'duration' },
@@ -213,7 +235,7 @@ const FIELDS: Record<string, readonly string[]> = {
   sections: ['id', 'at'],
   tracks: ['id', 'role', 'instrument', 'gain', 'pan', 'brightness', 'space', 'duck', 'follow', 'articulation', 'dynamics', 'notes', 'patterns', 'chords', 'sfx', 'clips'],
   notes: ['at', 'pitch', 'duration', 'velocity', 'articulation'],
-  patterns: ['in', 'grid', 'steps', 'notes', 'articulation'],
+  patterns: ['in', 'grid', 'groove', 'steps', 'notes', 'articulation'],
   chords: ['in', 'progression', 'per', 'style', 'rhythm', 'register', 'voicing', 'articulation'],
   dynamics: ['at', 'level'],
   sfx: ['type', 'at', 'duration', 'size', 'pan', 'brightness', 'pitch', 'direction'],
@@ -279,9 +301,13 @@ function formatZod(error: ZodError): string {
       }
       const aliases: Record<string, string> = field === 'type'
         ? { swoosh: 'whoosh', woosh: 'whoosh', swish: 'whoosh', ding: 'chime' }
-        : {};
+        : field === 'style'
+          ? { pick: 'fingerpick', fingerstyle: 'fingerpick', skank: 'offbeat', arp: 'arp-up', arpeggio: 'arp-up' }
+          : field === 'groove'
+            ? { lofi: 'lofi-lazy', hiphop: 'boom-bap', house: 'four-on-the-floor', disco: 'four-on-the-floor', funk: 'funk-pocket', rock: 'rock-backbeat', bossa: 'bossa-nova', trap: 'trap-halftime', dnb: 'breakbeat', waltz: 'waltz-brush' }
+            : {};
       const hint = suggest(received, issue.options.map(String), aliases);
-      const noun = field === 'type' ? 'sound' : 'value';
+      const noun = field === 'type' ? 'sound' : field === 'groove' ? 'groove' : 'value';
       lines.push(`${path}: unknown ${noun} "${received}"${hint ? `; did you mean "${hint}"?` : ''}`);
       continue;
     }
@@ -295,7 +321,7 @@ function formatZod(error: ZodError): string {
 function checkNames(score: Score): void {
   const ids = new Set<string>();
   for (const t of score.tracks) {
-    if (ids.has(t.id)) throw new Error(`track id "${t.id}" is used twice`);
+    if (ids.has(t.id)) throw new Error(`track ${t.id}: track id "${t.id}" is used twice`);
     ids.add(t.id);
   }
   const sections = new Set<string>();

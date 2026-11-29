@@ -11,21 +11,45 @@ export {
   type IssueCode,
   type LevelPoint,
 } from './compile.js';
-export { ORCHESTRA, DYNAMICS, PERCUSSION_HITS, type OrchestralSpec } from './orchestra.js';
+export {
+  CLASSICAL_ORCHESTRA,
+  DYNAMICS,
+  ORCHESTRA,
+  PERCUSSION_HITS,
+  STUDIO_EXTENDED,
+  type OrchestralSpec,
+  type StudioFamily,
+} from './orchestra.js';
 export { analyze, formatAnalysis, type Analysis, type TrackAnalysis } from './analyze.js';
-export { catalog, type CatalogEntry } from './catalog.js';
+export { catalog, type CatalogEntry, type CatalogFilter } from './catalog.js';
+export { GROOVES, GROOVE_NAMES, type GrooveDef, type GrooveName } from './grooves.js';
+export {
+  PALETTES,
+  findPalettes,
+  formatPaletteResult,
+  type PaletteQuery,
+  type PaletteSlot,
+  type PaletteSpec,
+} from './palettes.js';
+export { serveMcp, type McpServerOptions } from './mcp.js';
 export { delay, hall, limit, reverb } from './effects.js';
 export {
+  DRUM_KITS,
   DRUM_NAMES,
+  INSTRUMENT_ALIASES,
   INSTRUMENT_NAMES,
   INSTRUMENTS,
+  type DrumKitName,
   type DrumName,
   type InstrumentInfo,
+  type MusicalRole,
 } from './instruments.js';
 export {
   ELECTRONIC_VOICES,
   LITE_STRIP_DEFAULTS,
   chokeAfter,
+  drumHitKey,
+  isDrumKitVoice,
   isElectronicVoice,
   renderRustDrumNote,
   renderRustElectronicNote,

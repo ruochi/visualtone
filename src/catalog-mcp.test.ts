@@ -4,13 +4,18 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  DRUM_KITS,
   DRUM_NAMES,
   ELECTRONIC_VOICES,
+  GROOVE_NAMES,
+  INSTRUMENTS,
+  PALETTES,
+  analyze,
   catalog,
   chokeAfter,
   compile,
+  findPalettes,
   midiToName,
-  INSTRUMENTS,
   parseScore,
   render,
 } from './index.js';
@@ -21,38 +26,50 @@ const corr = (l: Float32Array, r: Float32Array) => {
   return lr / Math.sqrt(ll * rr);
 };
 
-test('prebuilt Rust core renders distinct stereo electronic voices and full 12-piece drum kit with hat choke', () => {
+test('prebuilt Rust core renders all 22 Lite voices and all 3 12-piece drum kits with hat choke', () => {
+  assert.equal(ELECTRONIC_VOICES.length, 22);
+  assert.equal(DRUM_KITS.length, 3);
+
   const pad = render(parseScore({ seed: 2, tracks: [{ id: 'pad', instrument: 'pad', notes: [{ at: 0, pitch: 'C4', duration: 1 }] }] }));
   assert.ok(corr(pad.left, pad.right) < 0.85, `pad stereo width corr=${corr(pad.left, pad.right).toFixed(3)}`);
 
   for (const [a, b, pitch] of [
-    ['bass', 'synth-bass', 'E2'],
-    ['piano', 'epiano', 'C4'],
-    ['pad', 'strings', 'C4'],
+    ['bass', 'upright-bass', 'E2'],
+    ['synth-bass', 'acid-bass', 'C2'],
+    ['piano', 'felt-piano', 'C4'],
+    ['epiano', 'fm-epiano', 'C4'],
+    ['pluck', 'acoustic-guitar', 'G3'],
+    ['pad', 'supersaw', 'C4'],
     ['bell', 'marimba', 'C5'],
   ] as const) {
-    const ra = render(parseScore({ seed: 2, tracks: [{ id: 'a', instrument: a, notes: [{ at: 0, pitch, duration: 0.6 }] }] }));
-    const rb = render(parseScore({ seed: 2, tracks: [{ id: 'b', instrument: b, notes: [{ at: 0, pitch, duration: 0.6 }] }] }));
+    const ra = render(parseScore({ seed: 2, tracks: [{ id: 'a', instrument: a, notes: [{ at: 0, pitch, duration: 0.5 }] }] }));
+    const rb = render(parseScore({ seed: 2, tracks: [{ id: 'b', instrument: b, notes: [{ at: 0, pitch, duration: 0.5 }] }] }));
     assert.ok(ra.left.some((v, i) => v !== rb.left[i]), `${a} vs ${b} are distinct models`);
   }
 
   for (const v of ELECTRONIC_VOICES) {
-    const r = render(parseScore({ seed: 2, tracks: [{ id: v, instrument: v, notes: [{ at: 0, pitch: midiToName(INSTRUMENTS[v].center), duration: 0.4 }] }] }));
+    const r = render(parseScore({ seed: 2, tracks: [{ id: v, instrument: v, notes: [{ at: 0, pitch: midiToName(INSTRUMENTS[v].center), duration: 0.35 }] }] }));
     assert.ok(r.left.every(Number.isFinite));
   }
 
-  const allDrums = render(parseScore({
-    seed: 2,
-    tracks: [{ id: 'd', instrument: 'drums', notes: DRUM_NAMES.map((pitch, i) => ({ at: i * 0.2, pitch })) }],
-  }));
-  assert.ok(allDrums.left.every(Number.isFinite));
+  const kitBuffers: Float32Array[] = [];
+  for (const kit of DRUM_KITS) {
+    const r = render(parseScore({
+      seed: 2,
+      tracks: [{ id: 'd', instrument: kit, notes: DRUM_NAMES.map((pitch, i) => ({ at: i * 0.18, pitch })) }],
+    }));
+    assert.ok(r.left.every(Number.isFinite), `${kit} renders finite audio`);
+    kitBuffers.push(r.left);
+  }
+  assert.ok(kitBuffers[0].some((v, i) => v !== kitBuffers[1][i]), 'drums vs acoustic-drums are distinct');
+  assert.ok(kitBuffers[1].some((v, i) => v !== kitBuffers[2][i]), 'acoustic-drums vs hand-perc are distinct');
 
-  const hatScore = parseScore({ seed: 2, tracks: [{ id: 'd', instrument: 'drums', notes: [{ at: 0, pitch: 'openhat' }, { at: 0.25, pitch: 'hat' }] }] });
+  const hatScore = parseScore({ seed: 2, tracks: [{ id: 'd', instrument: 'acoustic-drums', notes: [{ at: 0, pitch: 'openhat' }, { at: 0.25, pitch: 'hat' }] }] });
   const notes = compile(hatScore).tracks[0].notes;
   assert.ok(Math.abs(chokeAfter(notes[0], notes)! - 0.25) < 1e-9);
 });
 
-test('orchestral tracks validate cleanly in schema, and require visualtonestudio when rendered standalone in Lite', () => {
+test('orchestral & Studio tracks validate cleanly in schema, and require visualtonestudio when rendered standalone in Lite', () => {
   const base = { tempo: { bpm: 120 }, sections: [{ id: 'a', at: '1:1' }, { id: 'b', at: '3:1' }] };
   const score = parseScore({
     ...base,
@@ -69,6 +86,8 @@ test('orchestral tracks validate cleanly in schema, and require visualtonestudio
       },
       { id: 'perc', instrument: 'percussion', notes: [{ at: 0, pitch: 'cymbals', velocity: 'ff' }, { at: 1, pitch: 'tamtam' }] },
       { id: 'timp', instrument: 'timpani', notes: [{ at: 0, pitch: 'D2', articulation: 'roll', duration: 1 }] },
+      { id: 'sax', instrument: 'tenor-sax', notes: [{ at: 0, pitch: 'Bb3', articulation: 'staccato' }] },
+      { id: 'zither', instrument: 'guzheng', notes: [{ at: 0, pitch: 'G4' }] },
     ],
   });
   const c = compile(score);
@@ -92,19 +111,77 @@ test('a pattern that does not divide its section is reported', () => {
   assert.deepEqual(make('C4 . E4 . G4 . E4'), ['pattern-fit']);
 });
 
-test('catalog marks Lite built-in instruments vs Studio orchestral instruments', () => {
-  const list = catalog();
-  const violins = list.find((i) => i.name === 'violins')!;
+test('catalog exposes 82 instruments (25 Lite + 57 Studio) and filters cleanly by tier, role, genre, and group', () => {
+  const all = catalog();
+  assert.equal(all.length, 82);
+  assert.equal(catalog({ tier: 'lite' }).length, 25);
+  assert.equal(catalog({ tier: 'studio' }).length, 57);
+
+  const jazzLeads = catalog({ role: 'lead', genre: 'jazz' }).map((i) => i.name);
+  assert.ok(jazzLeads.includes('tenor-sax') && jazzLeads.includes('muted-trumpet'));
+
+  const worldInsts = catalog({ group: 'world' }).map((i) => i.name);
+  assert.ok(worldInsts.includes('guzheng') && worldInsts.includes('kalimba') && worldInsts.includes('pan-flute'));
+
+  const violins = all.find((i) => i.name === 'violins')!;
   assert.equal(violins.tier, 'studio');
   assert.deepEqual(violins.articulations, ['sustain', 'marcato', 'staccato', 'pizzicato', 'tremolo']);
   assert.equal(violins.range, 'G3-C7');
-  assert.ok(list.find((i) => i.name === 'percussion')!.hits!.includes('cymbals'));
-  const epiano = list.find((i) => i.name === 'epiano')!;
+  assert.ok(all.find((i) => i.name === 'percussion')!.hits!.includes('cymbals'));
+  const epiano = all.find((i) => i.name === 'epiano')!;
   assert.equal(epiano.tier, 'lite');
   assert.equal(epiano.sampled, false);
 });
 
-test('MCP server: initialize, list tools, validate, error path', async () => {
+test('zero-knob AI composition helpers: palettes, fingerpick, offbeat, grooves, and mid-crowding diagnosis', () => {
+  assert.equal(PALETTES.length, 12);
+  const litePalettes = findPalettes({ tier: 'lite' });
+  assert.equal(litePalettes.length, 12);
+  for (const p of litePalettes) {
+    const parsed = parseScore(p.starter);
+    const compiled = compile(parsed);
+    assert.deepEqual(compiled.issues, [], `palette ${p.id} (lite) has zero musical issues`);
+    const rendered = render(parsed);
+    assert.ok(rendered.left.every(Number.isFinite), `palette ${p.id} (lite) renders cleanly`);
+  }
+
+  for (const g of GROOVE_NAMES) {
+    const s = parseScore({
+      tempo: { bpm: 110, meter: g === 'waltz-brush' ? '3/4' : '4/4' },
+      tracks: [{ id: 'd', instrument: 'acoustic-drums', patterns: [{ groove: g }] }],
+    });
+    const c = compile(s);
+    assert.ok(c.tracks[0].notes.length >= 4, `groove ${g} expands drum hits`);
+  }
+
+  const pickAndSkank = parseScore({
+    tempo: { bpm: 100 },
+    tracks: [
+      { id: 'fp', instrument: 'acoustic-guitar', chords: [{ progression: 'G Cadd9', per: '1bar', style: 'fingerpick', register: 'G3' }] },
+      { id: 'ob', instrument: 'clavinet', chords: [{ progression: 'G Cadd9', per: '1bar', style: 'offbeat', register: 'G4' }] },
+    ],
+  });
+  const cPick = compile(pickAndSkank);
+  assert.equal(cPick.tracks[0].notes.length, 16, '2 bars of 1/8 fingerpicking = 16 notes');
+  assert.ok(cPick.tracks[1].notes.length >= 24, '2 bars of 4/4 offbeat chords');
+
+  // Verify mid-crowding coaching triggers when 4 tracks crowd C4 simultaneously
+  const crowdedScore = parseScore({
+    tempo: { bpm: 100 },
+    sections: [{ id: 'dense', at: '1:1' }],
+    tracks: [
+      { id: 't1', instrument: 'piano', chords: [{ progression: 'C Am F G', per: '1bar', style: 'block', register: 'C4' }] },
+      { id: 't2', instrument: 'epiano', chords: [{ progression: 'C Am F G', per: '1bar', style: 'block', register: 'C4' }] },
+      { id: 't3', instrument: 'organ', chords: [{ progression: 'C Am F G', per: '1bar', style: 'pad', register: 'C4' }] },
+      { id: 't4', instrument: 'acoustic-guitar', chords: [{ progression: 'C Am F G', per: '1bar', style: 'strum', register: 'C4' }] },
+    ],
+  });
+  const crowdedRender = render(crowdedScore, { envelopes: true });
+  const analysis = analyze(crowdedScore, crowdedRender);
+  assert.ok(analysis.notes.some((n) => n.includes('mid-crowding')), `expected mid-crowding hint, got: ${analysis.notes.join('; ')}`);
+});
+
+test('MCP server: initialize, list 5 tools, palette, filtered instruments, validate, error path', async () => {
   const cli = join(dirname(fileURLToPath(import.meta.url)), 'cli.js');
   const child = spawn(process.execPath, [cli, 'mcp'], { stdio: ['pipe', 'pipe', 'inherit'] });
   const lines: string[] = [];
@@ -124,14 +201,20 @@ test('MCP server: initialize, list tools, validate, error path', async () => {
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'validate', arguments: { score: { key: 'C major', tracks: [{ id: 'p', instrument: 'piano', notes: [{ at: 0, pitch: 'C#4' }] }] } } } });
   send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'validate', arguments: { score: { tracks: [{ id: 'p', instrument: 'violin1', notes: [{ at: 0, pitch: 'C4' }] }] } } } });
   send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'guide', arguments: {} } });
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'palette', arguments: { genre: 'lofi' } } });
+  send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'instruments', arguments: { tier: 'lite', role: 'bass' } } });
   child.stdin.end();
   await new Promise((done) => child.on('close', done));
   const byId = new Map(lines.map((l) => JSON.parse(l)).map((m) => [m.id, m]));
-  assert.equal(byId.size, 5);
+  assert.equal(byId.size, 7);
   assert.equal(byId.get(1).result.serverInfo.name, 'visualtone');
-  assert.deepEqual(byId.get(2).result.tools.map((t: { name: string }) => t.name), ['guide', 'instruments', 'validate', 'render']);
+  assert.deepEqual(byId.get(2).result.tools.map((t: { name: string }) => t.name), ['guide', 'palette', 'instruments', 'validate', 'render']);
   assert.match(byId.get(3).result.content[0].text, /^ok: 1 tracks[\s\S]*out-of-key/);
   assert.equal(byId.get(4).result.isError, true);
   assert.match(byId.get(4).result.content[0].text, /did you mean "violins"/);
   assert.match(byId.get(5).result.content[0].text, /Writing a visualtone score/);
+  assert.match(byId.get(6).result.content[0].text, /Palette: lofi-chill/);
+  const liteBass = JSON.parse(byId.get(7).result.content[0].text) as Array<{ name: string }>;
+  assert.equal(liteBass.length, 6);
+  assert.ok(liteBass.some((x) => x.name === 'upright-bass'));
 });

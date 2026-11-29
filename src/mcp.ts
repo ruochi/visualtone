@@ -1,7 +1,12 @@
 /**
  * Model Context Protocol server on stdio, no SDK: newline-delimited JSON-RPC 2.0.
- * Tools let an AI client read the guide, list instruments, validate a score,
- * and render electronic/drum/SFX/clip scores to WAV via the built-in Rust synthesis core.
+ *
+ * Designed for zero-bloat AI composition across 82 instruments:
+ *   1. `palette` narrows 82 instruments down to a curated 5-track band cast + starter score.
+ *   2. `instruments` supports optional `tier`, `role`, `genre`, `group` filters to swap one slot cleanly.
+ *   3. `validate` checks musical & schema rules without rendering.
+ *   4. `render` synthesizes offline WAV audio and returns prescriptive mix/masking coaching.
+ *   5. `guide` returns the score authoring workflow.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -9,45 +14,90 @@ import { createInterface } from 'node:readline';
 import { analyze, formatAnalysis } from './analyze.js';
 import { catalog } from './catalog.js';
 import { compile } from './compile.js';
-import { render } from './render.js';
-import { parseScore } from './schema.js';
+import { formatPaletteResult } from './palettes.js';
+import { render, type RenderOptions, type RenderResult } from './render.js';
+import { parseScore, type Score } from './schema.js';
 import { encodeWav } from './wav.js';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
+
+export interface McpServerOptions {
+  serverName?: string;
+  version?: string;
+  defaultTier?: 'lite' | 'studio';
+  renderFn?: (score: Score, opts: RenderOptions) => RenderResult;
+}
 
 const scoreArg = {
   score: { description: 'The score as a JSON object (see the guide). Either score or path.', type: 'object' },
   path: { description: 'Path to a score .json file. Either score or path.', type: 'string' },
 };
 
-const TOOLS = [
-  {
-    name: 'guide',
-    description: 'How to write a visualtone score: format, instruments, dynamics, ducking rules, and examples. Read this before writing a score.',
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
-    name: 'instruments',
-    description: 'All instruments with tier (lite built-in vs studio orchestral), range, articulations, and named hits.',
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
-    name: 'validate',
-    description: 'Check a score without rendering. Returns errors with the field to fix, or the compiled length and musical issues (out of key, out of range).',
-    inputSchema: { type: 'object', properties: scoreArg },
-  },
-  {
-    name: 'render',
-    description:
-      'Render an electronic, drum, clip, or SFX score offline to a WAV file via the prebuilt Rust core (zero sample downloads). Returns the output path and mix analysis.',
-    inputSchema: {
-      type: 'object',
-      properties: { ...scoreArg, out: { description: 'Output .wav path. Default: next to the score file, or ./visualtone-out.wav', type: 'string' } },
+function makeTools(defaultTier: 'lite' | 'studio') {
+  return [
+    {
+      name: 'guide',
+      description: 'How to write a visualtone score: the fast palette -> chords+follow+groove -> render -> revise workflow, format rules, ducking, and examples. Call this first.',
+      inputSchema: { type: 'object', properties: {} },
     },
-  },
-] as const;
+    {
+      name: 'palette',
+      description:
+        'Recommend a pre-balanced 5-track instrument cast (rhythm, bass, harmony, lead, texture) + starter JSON score for a genre or mood (e.g. "lofi-chill", "indie-folk", "cyberpunk-drive", "funk-groove", "synth-pop", "tech-product", "jazz-noir", "bossa-lounge", "rock-anthem", "east-asian-cinema", "cinematic-epic"). Call with {} to list all palettes.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          genre: { description: 'Genre, mood, or palette id (e.g. "lofi", "folk", "cyberpunk", "jazz", "video", "epic"). Omit to list all.', type: 'string' },
+          tier: {
+            description: `"lite" (25 built-in voices, zero dependencies) or "studio" (all 82 instruments). Default: "${defaultTier}".`,
+            type: 'string',
+            enum: ['lite', 'studio'],
+          },
+        },
+      },
+    },
+    {
+      name: 'instruments',
+      description:
+        'List instruments with tier, roles (rhythm/bass/harmony/lead/texture), genres, range, articulations, and drum/percussion hits. Pass role or genre to filter instead of loading all 82.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tier: { description: 'Filter by "lite" or "studio".', type: 'string', enum: ['lite', 'studio'] },
+          role: { description: 'Filter by arrangement role: "rhythm", "bass", "harmony", "lead", or "texture".', type: 'string' },
+          genre: { description: 'Filter by genre tag (e.g. "lofi", "folk", "jazz", "pop", "rock", "electronic", "cyberpunk", "orchestral", "cinematic", "world").', type: 'string' },
+          group: { description: 'Filter by instrument family (e.g. "drums", "synth", "guitars", "strings", "woodwinds", "brass", "keys", "percussion", "world").', type: 'string' },
+        },
+      },
+    },
+    {
+      name: 'validate',
+      description: 'Check a score without rendering. Returns errors with the field to fix, or the compiled length and musical issues (out of key, out of range, pattern-fit).',
+      inputSchema: { type: 'object', properties: scoreArg },
+    },
+    {
+      name: 'render',
+      description:
+        defaultTier === 'studio'
+          ? 'Render any score across all 82 Lite + Studio instruments offline to a WAV file. Returns the output path and prescriptive mix/masking analysis.'
+          : 'Render a Lite electronic, acoustic-band, drum, clip, or SFX score offline to a WAV file via the prebuilt Rust core. Returns the output path and prescriptive mix/masking analysis.',
+      inputSchema: {
+        type: 'object',
+        properties: { ...scoreArg, out: { description: 'Output .wav path. Default: next to the score file, or ./visualtone-out.wav', type: 'string' } },
+      },
+    },
+  ] as const;
+}
 
-type Args = { score?: unknown; path?: string; out?: string };
+type Args = {
+  score?: unknown;
+  path?: string;
+  out?: string;
+  genre?: string;
+  tier?: 'lite' | 'studio';
+  role?: string;
+  group?: string;
+};
 
 function readScore(args: Args): { input: unknown; base: string } {
   if (args.score !== undefined) return { input: typeof args.score === 'string' ? JSON.parse(args.score) : args.score, base: process.cwd() };
@@ -59,12 +109,29 @@ function guideText(): string {
   return readFileSync(new URL('../GUIDE.md', import.meta.url), 'utf8');
 }
 
-async function call(name: string, args: Args): Promise<string> {
+async function call(
+  name: string,
+  args: Args,
+  defaultTier: 'lite' | 'studio',
+  renderFn: (score: Score, opts: RenderOptions) => RenderResult,
+): Promise<string> {
   switch (name) {
     case 'guide':
       return guideText();
+    case 'palette':
+      return formatPaletteResult({
+        genre: args.genre,
+        tier: args.tier ?? defaultTier,
+      });
     case 'instruments':
-      return JSON.stringify(catalog());
+      return JSON.stringify(
+        catalog({
+          tier: args.tier,
+          role: args.role,
+          genre: args.genre,
+          group: args.group,
+        }),
+      );
     case 'validate': {
       const { input } = readScore(args);
       const score = parseScore(input);
@@ -77,7 +144,7 @@ async function call(name: string, args: Args): Promise<string> {
       const { input, base } = readScore(args);
       const score = parseScore(input);
       const t0 = performance.now();
-      const r = render(score, { baseDir: base, envelopes: true });
+      const r = renderFn(score, { baseDir: base, envelopes: true });
       const out = resolve(args.out ?? (args.path ? args.path.replace(/\.json$/, '') + '.wav' : 'visualtone-out.wav'));
       mkdirSync(dirname(out), { recursive: true });
       writeFileSync(out, encodeWav(r.left, r.right, r.sampleRate));
@@ -89,7 +156,13 @@ async function call(name: string, args: Args): Promise<string> {
   }
 }
 
-export async function serveMcp(): Promise<void> {
+export async function serveMcp(options: McpServerOptions = {}): Promise<void> {
+  const serverName = options.serverName ?? 'visualtone';
+  const version = options.version ?? VERSION;
+  const defaultTier = options.defaultTier ?? 'lite';
+  const renderFn = options.renderFn ?? render;
+  const tools = makeTools(defaultTier);
+
   const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
   const rl = createInterface({ input: process.stdin });
   let queue = Promise.resolve();
@@ -111,19 +184,22 @@ export async function serveMcp(): Promise<void> {
           reply({
             protocolVersion: params?.protocolVersion ?? '2025-06-18',
             capabilities: { tools: {} },
-            serverInfo: { name: 'visualtone', version: VERSION },
-            instructions: 'Call "guide" first. Write a score, call "render", read the analysis, revise. Lite renders all 12 electronic synths, 12-piece drum kit, clips, and SFX offline via the prebuilt Rust core.',
+            serverInfo: { name: serverName, version },
+            instructions:
+              defaultTier === 'studio'
+                ? '1) Call "guide" once. 2) Call "palette" with a genre/mood to get a pre-balanced 5-track cast & starter score. 3) Customize chords/follow/melody, call "render", read the mix analysis, and revise. Studio renders all 82 instruments offline.'
+                : '1) Call "guide" once. 2) Call "palette" with a genre/mood (tier "lite") to get a pre-balanced 5-track cast & starter score. 3) Customize chords/follow/melody, call "render", read the mix analysis, and revise. Lite renders 25 built-in electronic/acoustic/drum instruments & SFX offline.',
           });
           return;
         case 'ping':
           reply({});
           return;
         case 'tools/list':
-          reply({ tools: TOOLS });
+          reply({ tools });
           return;
         case 'tools/call':
           try {
-            const text = await call(params?.name ?? '', params?.arguments ?? {});
+            const text = await call(params?.name ?? '', params?.arguments ?? {}, defaultTier, renderFn);
             reply({ content: [{ type: 'text', text }] });
           } catch (e) {
             reply({ content: [{ type: 'text', text: (e as Error).message }], isError: true });

@@ -1,10 +1,10 @@
 /**
- * Thin MIT bridge over the prebuilt Rust electronic & drum synthesis binary (`../native/index.cjs`).
+ * Thin MIT bridge over the prebuilt Rust electronic, acoustic-band & drum synthesis binary (`../native/index.cjs`).
  * All synthesis algorithms and fitted acoustic tables reside inside the compiled Rust binary.
  */
 import { createRequire } from 'node:module';
 import type { CompiledNote } from './compile.js';
-import type { DrumName } from './instruments.js';
+import { DRUM_KITS, type DrumKitName, type DrumName } from './instruments.js';
 import type { Instrument, NoteContext, Stereo } from './render.js';
 import type { Track } from './schema.js';
 
@@ -62,13 +62,28 @@ export const ELECTRONIC_VOICES = [
   'lead',
   'bell',
   'marimba',
+  'acoustic-guitar',
+  'felt-piano',
+  'fm-epiano',
+  'clavinet',
+  'upright-bass',
+  'supersaw',
+  'reese-bass',
+  'sweep-pad',
+  'arp-pluck',
+  'acid-bass',
 ] as const;
 export type ElectronicVoice = (typeof ELECTRONIC_VOICES)[number];
 
 const ELECTRONIC_SET: ReadonlySet<string> = new Set<string>(ELECTRONIC_VOICES);
+const DRUM_KIT_SET: ReadonlySet<string> = new Set<string>(DRUM_KITS);
 
 export function isElectronicVoice(name: string | undefined): name is ElectronicVoice {
   return name !== undefined && ELECTRONIC_SET.has(name);
+}
+
+export function isDrumKitVoice(name: string | undefined): name is DrumKitName {
+  return name !== undefined && DRUM_KIT_SET.has(name);
 }
 
 export interface TrackStripParams {
@@ -79,15 +94,27 @@ export interface TrackStripParams {
 
 export const LITE_STRIP_DEFAULTS: Readonly<Record<string, TrackStripParams>> = {
   drums: { drive: 0.14, comp: 0.2, width: 1.1 },
+  'acoustic-drums': { drive: 0.08, comp: 0.22, width: 1.16 },
+  'hand-perc': { drive: 0.04, comp: 0.16, width: 1.18 },
   bass: { drive: 0.22, comp: 0.32, width: 0 },
   'synth-bass': { drive: 0.28, comp: 0.35, width: 0 },
   sub: { drive: 0.08, comp: 0.38, width: 0 },
+  'upright-bass': { drive: 0.1, comp: 0.26, width: 0.25 },
+  'reese-bass': { drive: 0.26, comp: 0.34, width: 1.18 },
+  'acid-bass': { drive: 0.32, comp: 0.3, width: 1.08 },
   piano: { drive: 0.06, comp: 0.18, width: 1.15 },
+  'felt-piano': { drive: 0.04, comp: 0.16, width: 1.2 },
   epiano: { drive: 0.12, comp: 0.22, width: 1.22 },
+  'fm-epiano': { drive: 0.05, comp: 0.18, width: 1.26 },
+  clavinet: { drive: 0.16, comp: 0.24, width: 1.12 },
   organ: { drive: 0.14, comp: 0.18, width: 1.2 },
   pad: { drive: 0.05, comp: 0.1, width: 1.4 },
+  'sweep-pad': { drive: 0.06, comp: 0.12, width: 1.42 },
   strings: { drive: 0.06, comp: 0.12, width: 1.32 },
+  supersaw: { drive: 0.14, comp: 0.24, width: 1.45 },
   pluck: { drive: 0.08, comp: 0.18, width: 1.25 },
+  'acoustic-guitar': { drive: 0.05, comp: 0.2, width: 1.22 },
+  'arp-pluck': { drive: 0.06, comp: 0.2, width: 1.28 },
   lead: { drive: 0.15, comp: 0.28, width: 1.2 },
   bell: { drive: 0.03, comp: 0.1, width: 1.28 },
   marimba: { drive: 0.04, comp: 0.14, width: 1.15 },
@@ -100,6 +127,12 @@ export function chokeAfter(note: CompiledNote, notes: readonly CompiledNote[]): 
     if (n.drum === 'hat' && n.at > note.at + 1e-4 && (best === undefined || n.at < best)) best = n.at;
   }
   return best === undefined ? undefined : best - note.at;
+}
+
+export function drumHitKey(kit: DrumKitName, hit: DrumName): string {
+  if (kit === 'acoustic-drums') return `acoustic:${hit}`;
+  if (kit === 'hand-perc') return `hand:${hit}`;
+  return hit;
 }
 
 export function renderRustElectronicNote(
@@ -126,13 +159,15 @@ export function renderRustDrumNote(
   note: CompiledNote,
   ctx: Pick<NoteContext, 'sampleRate' | 'rand'>,
   chokeSec?: number,
+  kit: DrumKitName = 'drums',
 ): Stereo {
   const seed = (Math.floor(ctx.rand() * 4294967296) >>> 0) || 1;
   const tr = ctx.rand();
   const dr = ctx.rand();
   const vr = ctx.rand();
+  const key = drumHitKey(kit, hit);
   const { left, right } = rustCore.renderDrum(
-    hit,
+    key,
     Math.max(0.02, Math.min(1, note.velocity)),
     ctx.sampleRate,
     seed,
@@ -146,13 +181,14 @@ export function renderRustDrumNote(
 
 export function rustLiteInstrument(track: Track, notes: readonly CompiledNote[] = []): Instrument | undefined {
   const name = track.instrument;
-  if (name === 'drums') {
+  if (isDrumKitVoice(name)) {
+    const tail = name === 'acoustic-drums' ? 1.8 : name === 'hand-perc' ? 1.4 : 1.6;
     return {
-      tail: 1.6,
+      tail,
       renderNote: (note, _midi, ctx) => {
         const hit = (note.drum ?? 'snare') as DrumName;
         const at = hit === 'openhat' ? chokeAfter(note, notes) : undefined;
-        return renderRustDrumNote(hit, note, ctx, at);
+        return renderRustDrumNote(hit, note, ctx, at, name);
       },
     };
   }

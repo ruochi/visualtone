@@ -5,20 +5,23 @@ import { analyze, formatAnalysis } from './analyze.js';
 import { catalog } from './catalog.js';
 import { compile } from './compile.js';
 import { serveMcp } from './mcp.js';
+import { formatPaletteResult } from './palettes.js';
 import { baseDirOf, render } from './render.js';
 import { parseScore, type Score } from './schema.js';
 import { encodeWav } from './wav.js';
 
 const USAGE = `usage:
-  visualtone render <score.json> [out.wav]   render electronic, drum, clip, and SFX scores via built-in Rust core
+  visualtone render <score.json> [out.wav]   render electronic, acoustic-band, drum, clip, and SFX scores via built-in Rust core
   visualtone validate <score.json>           check the score without rendering
-  visualtone instruments [--json]            list instruments, ranges, and Lite vs Studio tiers
+  visualtone palette [genre] [--studio]      get a curated 5-track ensemble cast & starter score (omit genre to list all)
+  visualtone instruments [--lite|--studio] [--role <role>] [--genre <genre>] [--json]
   visualtone guide                           the score-writing guide for AI models
   visualtone mcp                             MCP server on stdio (tools for AI clients)
 
-(Orchestral instruments require visualtonestudio / vtstudio.)`;
+(Studio orchestral/solo/world instruments require visualtonestudio / vtstudio.)`;
 
-const [cmd, input, output] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const cmd = rawArgs[0];
 
 function fail(message: string): never {
   console.error(message);
@@ -34,9 +37,16 @@ function load(path: string | undefined): Score {
   }
 }
 
+function flagValue(args: string[], flag: string): string | undefined {
+  const i = args.indexOf(flag);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
 async function main(): Promise<void> {
+  const rest = rawArgs.slice(1);
   switch (cmd) {
     case 'validate': {
+      const input = rest.find((a) => !a.startsWith('--'));
       const score = load(input);
       try {
         const compiled = compile(score);
@@ -48,6 +58,8 @@ async function main(): Promise<void> {
       return;
     }
     case 'render': {
+      const pos = rest.filter((a) => !a.startsWith('--'));
+      const [input, output] = pos;
       const score = load(input);
       const out = output ?? input!.replace(/\.json$/, '') + '.wav';
       const t0 = performance.now();
@@ -63,16 +75,27 @@ async function main(): Promise<void> {
       console.log(formatAnalysis(analyze(score, rendered)));
       return;
     }
+    case 'palette': {
+      const wantStudio = rest.includes('--studio');
+      const genre = rest.find((a) => !a.startsWith('--'));
+      console.log(formatPaletteResult({ genre, tier: wantStudio ? 'studio' : 'lite' }));
+      return;
+    }
     case 'instruments': {
-      const list = catalog();
-      if (input === '--json') {
+      const tier = rest.includes('--lite') ? 'lite' : rest.includes('--studio') ? 'studio' : undefined;
+      const role = flagValue(rest, '--role');
+      const genre = flagValue(rest, '--genre');
+      const group = flagValue(rest, '--group');
+      const list = catalog({ tier, role, genre, group });
+      if (rest.includes('--json')) {
         console.log(JSON.stringify(list, null, 2));
         return;
       }
       for (const i of list) {
-        const extra = i.articulations ? ` articulations: ${i.articulations.join(' ')}` : '';
-        const hits = i.hits ? ` hits: ${i.hits.join(' ')}` : '';
-        console.log(`${i.name.padEnd(13)} ${i.tier.padEnd(7)} ${i.group.padEnd(10)} ${i.range.padEnd(8)}${extra}${hits}`);
+        const roles = `[${i.roles.join('/')}]`;
+        const extra = i.articulations ? ` arts: ${i.articulations.join(',')}` : '';
+        const hits = i.hits ? ` hits: ${i.hits.length}` : '';
+        console.log(`${i.name.padEnd(17)} ${i.tier.padEnd(7)} ${i.group.padEnd(10)} ${i.range.padEnd(8)} ${roles.padEnd(22)} ${i.description}${extra}${hits}`);
       }
       return;
     }

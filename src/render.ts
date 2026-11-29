@@ -1,6 +1,6 @@
 /**
- * Score -> stereo buffers. Built-in electronic synths and Studio drum kit run on the
- * prebuilt Rust `vt-lite-core` engine; orchestral instruments require `visualtonestudio`
+ * Score -> stereo buffers. Built-in electronic/acoustic synths and 3 drum kits run on the
+ * prebuilt Rust `vt-lite-core` engine; Studio instruments require `visualtonestudio`
  * (plugged in via `instruments`, `processTrack`, and `processMaster`).
  */
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { compile, type CompiledNote, type CompiledScore, type CompiledTrack, typ
 import { dbToGain, gainToDb, OnePole, rng, Svf } from './dsp.js';
 import { hall, limit, reverb } from './effects.js';
 import { INSTRUMENTS, type InstrumentInfo } from './instruments.js';
-import { LITE_STRIP_DEFAULTS, rustCore, rustLiteInstrument } from './rust-core.js';
+import { LITE_STRIP_DEFAULTS, isDrumKitVoice, rustCore, rustLiteInstrument } from './rust-core.js';
 import type { Score, Track } from './schema.js';
 import { renderSfx } from './sfx.js';
 import { type DecodedWav, decodeWav } from './wav.js';
@@ -98,7 +98,7 @@ export function liteInstrument(track: Track, notes: readonly CompiledNote[] = []
   if (!info) throw new Error(`track ${track.id}: unknown instrument "${track.instrument ?? ''}"`);
   if (info.kind === 'sampled') {
     throw new Error(
-      `track ${track.id}: "${track.instrument}" is a Studio orchestral instrument and requires visualtonestudio (Lite includes the 12 electronic synths, 12-piece drum kit, and SFX)`,
+      `track ${track.id}: "${track.instrument}" is a Studio instrument and requires visualtonestudio (Lite includes 25 built-in electronic/acoustic voices, 3 drum kits, and SFX)`,
     );
   }
   const inst = rustLiteInstrument(track, notes);
@@ -366,7 +366,7 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
       rustCore.runTrackStrip(
         buf[0],
         buf[1],
-        track.instrument === 'drums',
+        isDrumKitVoice(track.instrument),
         p.drive ?? 0,
         p.comp ?? 0,
         p.width ?? 1,

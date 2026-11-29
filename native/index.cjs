@@ -22,14 +22,24 @@ function createWasmBinding(wasmPath) {
   const mod = new WebAssembly.Module(fs.readFileSync(wasmPath));
   const inst = new WebAssembly.Instance(mod, {});
   const ex = inst.exports;
+  const BASE_HITS = [
+    'kick', 'snare', 'clap', 'rim', 'hat', 'openhat',
+    'tom-low', 'tom-mid', 'tom-high', 'crash', 'ride', 'shaker',
+  ];
   const VOICES = [
     'epiano', 'piano', 'organ', 'bass', 'synth-bass', 'sub',
     'pluck', 'pad', 'strings', 'lead', 'bell', 'marimba',
+    'acoustic-guitar', 'felt-piano', 'fm-epiano', 'clavinet', 'upright-bass',
+    'supersaw', 'reese-bass', 'sweep-pad', 'arp-pluck', 'acid-bass',
   ];
-  const TAILS = [0.65, 0.55, 0.22, 0.22, 0.22, 0.28, 0.55, 1.35, 0.95, 0.32, 1.85, 0.95];
+  const TAILS = [
+    0.65, 0.55, 0.22, 0.22, 0.22, 0.28, 0.55, 1.35, 0.95, 0.32, 1.85, 0.95,
+    0.95, 0.85, 0.75, 0.32, 0.38, 0.55, 0.32, 1.45, 0.42, 0.24,
+  ];
   const HITS = [
-    'kick', 'snare', 'clap', 'rim', 'hat', 'openhat',
-    'tom-low', 'tom-mid', 'tom-high', 'crash', 'ride', 'shaker',
+    ...BASE_HITS,
+    ...BASE_HITS.map((h) => 'acoustic:' + h),
+    ...BASE_HITS.map((h) => 'hand:' + h),
   ];
 
   return {

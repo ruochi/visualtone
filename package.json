@@ -1,7 +1,7 @@
 {
   "name": "visualtone",
-  "version": "0.6.0",
-  "description": "Music and sound effects from JSON scores: open-source TypeScript SDK/CLI/MCP with a prebuilt Rust electronic & drum synthesis core",
+  "version": "0.7.0",
+  "description": "Music and sound effects from JSON scores: open-source TypeScript SDK/CLI/MCP with 25 built-in Rust electronic/acoustic/drum instruments, AI ensemble palettes, and 82-instrument Studio schema",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

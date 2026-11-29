@@ -1,8 +1,7 @@
 /**
- * What a model "hears" after a render: numbers it can act on. Loudness over
- * time (is there a dynamic arc?), each track's level in the mix (is the melody
- * on top? is anything buried?), spectral balance, stereo width, and the
- * render issues. Written as short text so it fits in a tool result.
+ * What a model "hears" after a render: numbers AND prescriptive coaching hints
+ * it can act on immediately. Loudness over time, each track's level in the mix,
+ * spectral balance, stereo width, mid-register crowding detection, and render issues.
  */
 import { compile } from './compile.js';
 import { INSTRUMENTS } from './instruments.js';
@@ -136,6 +135,7 @@ export function analyze(score: Score, r: RenderResult): Analysis {
   }
 
   const tracks: TrackAnalysis[] = [];
+  const trackMedians: (number | undefined)[] = [];
   const env = r.envelopes;
   let mixEnergy = 0;
   const energies: number[] = [];
@@ -154,27 +154,34 @@ export function analyze(score: Score, r: RenderResult): Analysis {
     }
     energies.push(e);
     mixEnergy += e;
-    const pitched = t.notes.filter((x) => !x.drum);
+    const info = t.instrument ? INSTRUMENTS[t.instrument] : undefined;
+    const isUnpitched = info?.kind === 'drums' || Boolean(info?.sampled?.hits);
+    const pitched = isUnpitched ? [] : t.notes.filter((x) => !x.drum);
     const lo = pitched.length ? Math.min(...pitched.map((x) => x.midi)) : undefined;
     const hi = pitched.length ? Math.max(...pitched.map((x) => x.midi)) : undefined;
+    if (pitched.length) {
+      const sorted = pitched.map((x) => x.midi).sort((a, c) => a - c);
+      trackMedians.push(sorted[sorted.length >> 1]);
+    } else {
+      trackMedians.push(undefined);
+    }
     tracks.push({
       id: t.id,
       instrument: t.instrument,
       notes: t.notes.length,
-      span: lo !== undefined && hi !== undefined && !t.source.instrument?.match(/^(percussion|drums)$/) ? `${midiToName(lo)}-${midiToName(hi)}` : undefined,
-      // Envelope is a peak follower; RMS of a sine is 3 dB under its peak.
+      span: lo !== undefined && hi !== undefined ? `${midiToName(lo)}-${midiToName(hi)}` : undefined,
       levelDb: active ? db(e / active) - 3 : -120,
       share: 0,
       bySegment: timeline.map((seg, k) => {
         if (!level) return null;
         const from = Math.round(seg.at * sr);
- const to = Math.min(level.length, Math.round((k + 1 < timeline.length ? timeline[k + 1].at : end) * sr));
+        const to = Math.min(level.length, Math.round((k + 1 < timeline.length ? timeline[k + 1].at : end) * sr));
         let se = 0;
         let sn = 0;
         for (let j = from; j < to; j += 64) {
-   se += level[j] * level[j];
+          se += level[j] * level[j];
           sn++;
- }
+        }
         const v = sn ? db(se / sn) - 3 : -120;
         return v > -70 ? Math.round(v) : null;
       }),
@@ -187,7 +194,6 @@ export function analyze(score: Score, r: RenderResult): Analysis {
   const b = { low: pct(band[0]), mid: pct(band[1]), high: pct(band[2]), air: pct(band[3]) };
   const orchestral = compiled.tracks.some((t) => t.notes.length > 0 && !!t.instrument && INSTRUMENTS[t.instrument]?.kind === 'sampled');
   if (orchestral && loudnessRange < 6) notes.push(`loudness range is ${loudnessRange.toFixed(1)} dB; orchestral music usually has 8-20. Use dynamics curves (p → ff) and lighter textures in quiet sections`);
-  // A kick and a bass line carry more low end than an orchestra does, so the bar is higher without one.
   if (b.low > (orchestral ? 55 : 75)) {
     notes.push(`low end is ${b.low}% of the energy; ${orchestral ? 'thin the low register (fewer notes below C3, basses an octave up, or lower their gain)' : 'lower the bass or kick, or bring the chords and melody up'}`);
   }
@@ -196,6 +202,25 @@ export function analyze(score: Score, r: RenderResult): Analysis {
   const loudest = [...tracks].sort((a, c) => c.share - a.share)[0];
   if (loudest && loudest.share > 60 && tracks.length > 2) notes.push(`${loudest.id} carries ${loudest.share}% of the mix; the others may be buried`);
   for (const t of tracks) if (t.notes && t.levelDb < -45) notes.push(`${t.id} is very quiet (${t.levelDb.toFixed(0)} dB); raise gain or velocity, or cut it`);
+
+  // Prescriptive mid-register crowding check (C3..D5 = MIDI 48..74)
+  if (!orchestral && timeline.length > 0) {
+    for (let segIdx = 0; segIdx < timeline.length; segIdx++) {
+      const crowded = tracks.filter((t, ti) => {
+        const med = trackMedians[ti];
+        const segDb = t.bySegment[segIdx];
+        return med !== undefined && med >= 48 && med <= 74 && (segDb !== null ? segDb > -32 : t.notes > 0 && t.share >= 8);
+      });
+      if (crowded.length >= 4 || (crowded.length === 3 && b.mid > 62)) {
+        const names = crowded.map((c) => `${c.id} (${c.instrument})`).join(', ');
+        notes.push(
+          `mid-crowding in "${timeline[segIdx].label}": ${names} all sit in C3-D5 (250Hz-1kHz). Fix: move lead/arp register up to C5, switch one chord track to style "fingerpick"/"arp-up", or alternate sections with "in"`,
+        );
+        break;
+      }
+    }
+  }
+
   if (timeline.length >= 3) {
     const vals = timeline.map((x) => x.db);
     const spread = Math.max(...vals) - Math.min(...vals);
@@ -226,7 +251,7 @@ export function formatAnalysis(a: Analysis): string {
   const cols = a.timeline.length > 1 && a.timeline.length <= 12;
   lines.push(cols ? `tracks (dB in each segment: ${a.timeline.map((t) => t.label).join(', ')}; -- is silent):` : 'tracks:');
   for (const t of a.tracks) {
-    const head = `  ${t.id.padEnd(12)} ${String(t.instrument ?? '-').padEnd(12)} ${String(t.notes).padStart(4)} notes  ${(t.span ?? '').padEnd(8)}`;
+    const head = `  ${t.id.padEnd(12)} ${String(t.instrument ?? '-').padEnd(16)} ${String(t.notes).padStart(4)} notes  ${(t.span ?? '').padEnd(8)}`;
     const level = t.levelDb > -120 ? `${t.levelDb.toFixed(0)} dB avg, ${t.share}% of mix` : 'silent';
     lines.push(cols ? `${head} ${t.bySegment.map((v) => (v === null ? ' --' : String(v).padStart(3))).join(' ')}   ${level}` : `${head} ${level}`);
   }

@@ -4,6 +4,7 @@
  * degrees follow the chord that is sounding on the followed track.
  */
 import { rng } from './dsp.js';
+import { GROOVES } from './grooves.js';
 import { DRUM_MIDI, DRUM_NAMES, type DrumName, drumFromMidi, INSTRUMENTS } from './instruments.js';
 import type { Score, Track } from './schema.js';
 import { SFX_ANCHOR, SFX_DURATION, type SfxName } from './sfx.js';
@@ -50,7 +51,7 @@ export interface CompiledNote {
   midi: number;
   velocity: number;
   drum?: DrumName;
-  /** Orchestral instruments: which articulation plays this note. */
+  /** Orchestral/Studio instruments: which articulation plays this note. */
   articulation?: string;
   /** drum patterns and hand-written notes are checked for flat velocity. */
   source: 'note' | 'pattern' | 'drums' | 'chord';
@@ -164,6 +165,21 @@ interface Span {
 const DRUM_SET = new Set<string>(DRUM_NAMES);
 const STEP_VELOCITY: Record<string, number> = { x: 0.8, X: 1, g: 0.35 };
 
+const GUITAR_LIKE = new Set<string>([
+  'acoustic-guitar',
+  'nylon-guitar',
+  'jazz-guitar',
+  'pluck',
+  'dulcimer',
+]);
+
+const HARP_ZITHER_LIKE = new Set<string>([
+  'harp',
+  'folk-harp',
+  'guzheng',
+  'kalimba',
+]);
+
 function hash(s: string): number {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
@@ -182,6 +198,12 @@ function checkStepChar(ch: string, where: string): number {
   const v = STEP_VELOCITY[ch];
   if (v === undefined) throw new Error(`${where}: unexpected "${ch}". Use x, X, g or .`);
   return v;
+}
+
+function resolveDrumSteps(pattern: Track['patterns'][number]): Record<string, string> | undefined {
+  if (!pattern.groove && !pattern.steps) return undefined;
+  const base = pattern.groove ? GROOVES[pattern.groove].steps : {};
+  return { ...base, ...pattern.steps } as Record<string, string>;
 }
 
 export function compile(score: Score, opts: CompileOptions = {}): CompiledScore {
@@ -222,8 +244,6 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
   const lengthOf = (value: number | string | undefined, label: string, fallback: number): number =>
     value === undefined ? fallback : durationSeconds(value, tempo, label);
 
-  // Section ends are filled in once the piece length is known. Times that
-  // point at a section only need its start, so this map is usable immediately.
   const sections: Section[] = score.sections.map((s) => ({ id: s.id, at: s.at, end: Number.POSITIVE_INFINITY }));
   const sectionById = (id: string): Section => {
     const s = sections.find((sec) => sec.id === id);
@@ -234,12 +254,16 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
     return s;
   };
 
-  const gridOf = (grid: number | string | undefined, label: string): number => lengthOf(grid ?? '1/16', label, 0);
+  const gridOfPattern = (pattern: Track['patterns'][number], label: string): number => {
+    const defaultGrid = pattern.groove ? GROOVES[pattern.groove].grid : '1/16';
+    return lengthOf(pattern.grid ?? defaultGrid, label, 0);
+  };
 
   const cycleOfPattern = (track: Track, pattern: Track['patterns'][number]): number => {
-    const grid = gridOf(pattern.grid, where(track, 'grid'));
-    const count = pattern.steps
-      ? Math.max(...Object.values(pattern.steps).map((s) => cleanSteps(s).length))
+    const grid = gridOfPattern(pattern, where(track, 'grid'));
+    const stepsMap = resolveDrumSteps(pattern);
+    const count = stepsMap
+      ? Math.max(...Object.values(stepsMap).map((s) => cleanSteps(s).length))
       : tokensOf(pattern.notes ?? '').length;
     return Math.max(count, 1) * grid;
   };
@@ -256,8 +280,6 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
     return chords.length * per;
   };
 
-  // Regions before the piece length is known. An open region contributes one
-  // cycle; a later pass loops it out to the real end.
   const previewRegions = (spec: Track['patterns'][number]['in'], cycle: number, label: string): Region[] => {
     if (spec && !Array.isArray(spec)) {
       const start = resolveTime(spec.from, label);
@@ -435,7 +457,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       throw new Error(where(track, `unknown ${track.instrument} hit "${pitch}"${hint ? `; did you mean "${hint}"?` : ''}. Known: ${Object.keys(hits).join(', ')}`));
     }
     if (DRUM_SET.has(pitch)) {
-      if (info?.kind !== 'drums') throw new Error(where(track, `"${pitch}" is a drum hit. Use instrument "drums", or write a pitch like C4`));
+      if (info?.kind !== 'drums') throw new Error(where(track, `"${pitch}" is a drum hit. Use instrument "drums", "acoustic-drums", or "hand-perc", or write a pitch like C4`));
       return { midi: DRUM_MIDI[pitch as DrumName], drum: pitch as DrumName };
     }
     if (isNoteName(pitch)) {
@@ -473,7 +495,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
     }
 
     for (const [pi, pattern] of track.patterns.entries()) {
-      const grid = gridOf(pattern.grid, where(track, 'grid'));
+      const grid = gridOfPattern(pattern, where(track, 'grid'));
       const regions = regionsOf(pattern.in, where(track, 'pattern'));
       const cycle = cycleOfPattern(track, pattern);
       const barSec = tempo ? tempo.beatsPerBar * tempo.beatSec : 0;
@@ -491,9 +513,10 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
           break;
         }
       }
-      if (pattern.steps) {
-        if (info?.kind !== 'drums') throw new Error(where(track, 'steps are drum hits. Use a notes pattern ("1 . 5 .") or instrument "drums"'));
-        for (const [name, text] of Object.entries(pattern.steps)) {
+      const stepsMap = resolveDrumSteps(pattern);
+      if (stepsMap) {
+        if (info?.kind !== 'drums') throw new Error(where(track, 'groove/steps are drum hits. Use a notes pattern ("1 . 5 .") or a drum kit ("drums", "acoustic-drums", "hand-perc")'));
+        for (const [name, text] of Object.entries(stepsMap)) {
           if (!DRUM_SET.has(name)) {
             const hint = suggest(name, DRUM_NAMES, { hihat: 'hat', hh: 'hat', 'open-hat': 'openhat', tom: 'tom-mid', bd: 'kick', sd: 'snare' });
             throw new Error(where(track, `unknown drum "${name}"${hint ? `; did you mean "${hint}"?` : ''}. Known: ${DRUM_NAMES.join(', ')}`));
@@ -513,7 +536,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
           }
         }
       } else {
-        if (info?.kind === 'drums') throw new Error(where(track, 'drum patterns use steps ({ kick: "x..." }), not notes'));
+        if (info?.kind === 'drums') throw new Error(where(track, 'drum patterns use groove or steps ({ kick: "x..." }), not notes'));
         const tokens = tokensOf(pattern.notes ?? '');
         if (!tokens.length) throw new Error(where(track, 'pattern notes are empty'));
         const events: { step: number; cells: number; token: string }[] = [];
@@ -549,26 +572,90 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       const style = entry.style;
       const mine = spans.filter((s) => s.order === order);
       const sounding = (at: number) => mine.find((s) => at >= s.start - 1e-6 && at < s.end - 1e-8);
+      const instName = track.instrument ?? '';
+      const strumSpread = HARP_ZITHER_LIKE.has(instName)
+        ? 0.028
+        : GUITAR_LIKE.has(instName)
+          ? 0.023
+          : 0.018;
+
       if (style === 'pad' || style === 'block' || style === 'strum') {
         for (const span of mine) {
           const hold = style === 'block' ? 0.9 : 1;
-          span.voices.forEach((midi, index) => {
-            const delay = style === 'strum' ? index * 0.018 : 0;
+          const ordered = [...span.voices].sort((a, b) => a - b);
+          ordered.forEach((midi, index) => {
+            const delay = style === 'strum' ? index * strumSpread : 0;
             const at = span.start + delay;
             const duration = Math.min(Math.max(0.05, (span.end - span.start) * hold - delay), contentEnd - at);
-            if (duration > 0.02) notes.push({ at, duration, midi, velocity: style === 'pad' ? 0.55 : 0.72, source: 'chord' });
+            const vel = style === 'pad'
+              ? 0.55
+              : style === 'strum' && (GUITAR_LIKE.has(instName) || HARP_ZITHER_LIKE.has(instName))
+                ? Math.min(0.84, 0.68 + index * 0.035)
+                : 0.72;
+            if (duration > 0.02) notes.push({ at, duration, midi, velocity: vel, source: 'chord' });
           });
         }
         return;
       }
-      const grid = gridOf('1/16', where(track, 'rhythm'));
+
+      if (style === 'fingerpick') {
+        const eighth = tempo ? durationSeconds('1/8', tempo, 'fingerpick') : 0.25;
+        // Classic Travis / acoustic broken-chord pattern across low-to-high chord voices
+        const pickOrder = [0, 2, 1, 3, 0, 2, 3, 1];
+        const pickVels = [0.82, 0.64, 0.68, 0.76, 0.74, 0.62, 0.72, 0.64];
+        for (const region of regionsOf(entry.in, where(track, 'chords'))) {
+          let step = 0;
+          for (let straight = 0; region.start + straight < region.end - 1e-6; straight += eighth) {
+            const at = region.start + straight + swingDelay(straight, tempo);
+            if (at >= region.end - 1e-6) break;
+            const span = sounding(at);
+            if (span && span.voices.length > 0) {
+              const sorted = [...span.voices].sort((a, b) => a - b);
+              const vIdx = pickOrder[step % pickOrder.length] % sorted.length;
+              const midi = sorted[vIdx];
+              const holdMult = vIdx === 0 ? 1.85 : 1.35;
+              const duration = Math.min(eighth * holdMult, span.end - at + 0.02, contentEnd - at);
+              if (duration > 0.02) {
+                notes.push({ at, duration, midi, velocity: pickVels[step % pickVels.length], source: 'chord' });
+              }
+            }
+            step++;
+          }
+        }
+        return;
+      }
+
+      if (style === 'offbeat') {
+        const beat = tempo ? tempo.beatSec : 0.5;
+        const halfBeat = beat * 0.5;
+        for (const region of regionsOf(entry.in, where(track, 'chords'))) {
+          for (let bStart = region.start; bStart < region.end - 1e-6; bStart += beat) {
+            const at = bStart + halfBeat + swingDelay(halfBeat, tempo);
+            if (at >= region.end - 1e-6) break;
+            const span = sounding(at);
+            if (!span) continue;
+            const sorted = [...span.voices].sort((a, b) => a - b);
+            sorted.forEach((midi, idx) => {
+              const delay = GUITAR_LIKE.has(instName) ? idx * 0.008 : 0;
+              const noteAt = at + delay;
+              const duration = Math.min(halfBeat * 0.68, 0.22, contentEnd - noteAt);
+              if (duration > 0.02) {
+                notes.push({ at: noteAt, duration, midi, velocity: 0.76, source: 'chord' });
+              }
+            });
+          }
+        }
+        return;
+      }
+
+      const grid = lengthOf('1/16', where(track, 'rhythm'), 0.125);
       const rhythm = entry.rhythm ? cleanSteps(entry.rhythm) : '';
       for (const ch of rhythm) if (ch !== '.') checkStepChar(ch, where(track, 'rhythm'));
       for (const region of regionsOf(entry.in, where(track, 'chords'))) {
         if (rhythm) {
           let arp = 0;
-          loop(region, rhythm.length, grid, (i, at) => {
-            const ch = rhythm[i];
+          loop(region, rhythm.length, grid, (_i, at) => {
+            const ch = rhythm[_i];
             if (ch === '.') return;
             const span = sounding(at);
             if (!span) return;
@@ -619,7 +706,6 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
           .sort((a, b) => a.at - b.at);
       for (const n of notes) {
         if (n.drum) continue;
-        // Chord notes follow the curve exactly; written notes and patterns keep their accent shape.
         const offset = n.source === 'chord' ? 0 : (n.velocity - 0.8) * 0.6;
         n.velocity = Math.min(1, Math.max(0.02, levelAt(dynamics, n.at) + offset));
       }
@@ -736,8 +822,6 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
 
   const hits = compiledTracks.flatMap((t) => t.sfx.map((e) => ({ ...e, track: t.id })));
   hits.sort((a, b) => a.at - b.at);
-  // A riser that lands on an impact is one gesture. Crowding is two short effects,
-  // or the same effect twice, close enough to sound like a mistake.
   const short = new Set(['impact', 'boom', 'hit', 'pop', 'click', 'tick', 'type', 'chime']);
   for (let i = 1; i < hits.length; i++) {
     const gap = hits[i].at - hits[i - 1].at;
