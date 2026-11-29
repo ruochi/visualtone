@@ -180,6 +180,48 @@ const HARP_ZITHER_LIKE = new Set<string>([
   'kalimba',
 ]);
 
+const LET_RING_CHORD_INSTRUMENTS = new Set<string>([
+  'acoustic-guitar',
+  'nylon-guitar',
+  'jazz-guitar',
+  'dulcimer',
+  'harp',
+  'folk-harp',
+  'guzheng',
+  'kalimba',
+  'piano',
+  'grand-piano',
+  'upright-piano',
+  'felt-piano',
+  'epiano',
+  'fm-epiano',
+  'celesta',
+  'bell',
+]);
+
+/** Extend broken-chord notes so each string/key rings across the chord until re-struck or chord change. */
+function applyLetRing(
+  items: Array<{ at: number; midi: number; velocity: number; spanEnd: number }>,
+  contentEnd: number,
+): CompiledNote[] {
+  const out: CompiledNote[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const cur = items[i];
+    let limit = Math.min(cur.spanEnd + 0.025, contentEnd);
+    for (let j = i + 1; j < items.length; j++) {
+      if (items[j].midi === cur.midi && items[j].at > cur.at + 0.02) {
+        limit = Math.min(limit, items[j].at - 0.012);
+        break;
+      }
+    }
+    const duration = Math.min(contentEnd - cur.at, Math.max(0.04, limit - cur.at));
+    if (duration > 0.02) {
+      out.push({ at: cur.at, duration, midi: cur.midi, velocity: cur.velocity, source: 'chord' });
+    }
+  }
+  return out;
+}
+
 function hash(s: string): number {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
@@ -602,25 +644,28 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
         const eighth = tempo ? durationSeconds('1/8', tempo, 'fingerpick') : 0.25;
         // Classic Travis / acoustic broken-chord pattern across low-to-high chord voices
         const pickOrder = [0, 2, 1, 3, 0, 2, 3, 1];
-        const pickVels = [0.82, 0.64, 0.68, 0.76, 0.74, 0.62, 0.72, 0.64];
+        const pickVels = [0.82, 0.62, 0.68, 0.77, 0.74, 0.60, 0.73, 0.63];
+        const humanRand = rng((score.seed ^ hash(track.id) ^ (order + 17)) >>> 0);
         for (const region of regionsOf(entry.in, where(track, 'chords'))) {
+          const picked: Array<{ at: number; midi: number; velocity: number; spanEnd: number }> = [];
           let step = 0;
           for (let straight = 0; region.start + straight < region.end - 1e-6; straight += eighth) {
-            const at = region.start + straight + swingDelay(straight, tempo);
-            if (at >= region.end - 1e-6) break;
-            const span = sounding(at);
+            const baseAt = region.start + straight + swingDelay(straight, tempo);
+            if (baseAt >= region.end - 1e-6) break;
+            const span = sounding(baseAt);
             if (span && span.voices.length > 0) {
               const sorted = [...span.voices].sort((a, b) => a - b);
               const vIdx = pickOrder[step % pickOrder.length] % sorted.length;
               const midi = sorted[vIdx];
-              const holdMult = vIdx === 0 ? 1.85 : 1.35;
-              const duration = Math.min(eighth * holdMult, span.end - at + 0.02, contentEnd - at);
-              if (duration > 0.02) {
-                notes.push({ at, duration, midi, velocity: pickVels[step % pickVels.length], source: 'chord' });
-              }
+              const jitter = step % 4 === 0 ? 0 : (humanRand() - 0.5) * Math.min(0.007, eighth * 0.035);
+              const at = Math.max(region.start, Math.min(region.end - 1e-4, baseAt + jitter));
+              const phraseSwell = 1 + 0.05 * Math.sin((Math.PI * (step % 16)) / 16);
+              const vel = Math.min(0.96, pickVels[step % pickVels.length] * phraseSwell);
+              picked.push({ at, midi, velocity: vel, spanEnd: span.end });
             }
             step++;
           }
+          for (const n of applyLetRing(picked, contentEnd)) notes.push(n);
         }
         return;
       }
@@ -650,10 +695,12 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
 
       const grid = lengthOf('1/16', where(track, 'rhythm'), 0.125);
       const rhythm = entry.rhythm ? cleanSteps(entry.rhythm) : '';
+      const letRingArp = LET_RING_CHORD_INSTRUMENTS.has(instName);
       for (const ch of rhythm) if (ch !== '.') checkStepChar(ch, where(track, 'rhythm'));
       for (const region of regionsOf(entry.in, where(track, 'chords'))) {
         if (rhythm) {
           let arp = 0;
+          const arpPicked: Array<{ at: number; midi: number; velocity: number; spanEnd: number }> = [];
           loop(region, rhythm.length, grid, (_i, at) => {
             const ch = rhythm[_i];
             if (ch === '.') return;
@@ -662,12 +709,19 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
             const velocity = STEP_VELOCITY[ch];
             if (style === 'stab') {
               for (const midi of span.voices) notes.push({ at, duration: Math.min(grid * 1.5, 0.18, contentEnd - at), midi, velocity, source: 'chord' });
+            } else if (letRingArp) {
+              const line = arpOrder(span.voices, style);
+              arpPicked.push({ at, midi: line[arp % line.length], velocity, spanEnd: span.end });
+              arp++;
             } else {
               const line = arpOrder(span.voices, style);
               notes.push({ at, duration: Math.min(grid * 0.9, contentEnd - at), midi: line[arp % line.length], velocity, source: 'chord' });
               arp++;
             }
           });
+          if (arpPicked.length) {
+            for (const n of applyLetRing(arpPicked, contentEnd)) notes.push(n);
+          }
         } else if (style === 'stab') {
           for (const span of mine) {
             if (span.start < region.start - 1e-6 || span.start >= region.end - 1e-6) continue;
@@ -678,12 +732,22 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
         } else {
           const eighth = tempo ? durationSeconds('1/8', tempo, 'arp') : 0.25;
           let arp = 0;
+          const arpPicked: Array<{ at: number; midi: number; velocity: number; spanEnd: number }> = [];
           for (let at = region.start; at < region.end - 1e-6; at += eighth) {
             const span = sounding(at);
             if (!span) continue;
             const line = arpOrder(span.voices, style);
-            notes.push({ at, duration: Math.min(eighth * 0.9, contentEnd - at), midi: line[arp % line.length], velocity: shaped(arp, eighth), source: 'chord' });
+            const midi = line[arp % line.length];
+            const vel = shaped(arp, eighth);
+            if (letRingArp) {
+              arpPicked.push({ at, midi, velocity: vel, spanEnd: span.end });
+            } else {
+              notes.push({ at, duration: Math.min(eighth * 0.9, contentEnd - at), midi, velocity: vel, source: 'chord' });
+            }
             arp++;
+          }
+          if (arpPicked.length) {
+            for (const n of applyLetRing(arpPicked, contentEnd)) notes.push(n);
           }
         }
       }
