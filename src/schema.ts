@@ -29,7 +29,7 @@ export const DynamicPointSchema = z
 export const NoteSchema = z
   .object({
     at: TimeSchema,
-    pitch: z.union([z.number().int().min(0).max(127), z.string().min(1)]),
+    pitch: z.union([z.number().int().min(0).max(127), z.string().min(1)]).optional(),
     duration: LengthSchema.optional(),
     velocity: LevelSchema.default(0.8),
     articulation: ArticulationSchema.optional(),
@@ -343,7 +343,7 @@ function checkNames(score: Score): void {
     }
     const needsInstrument = t.notes.length + t.patterns.length + t.chords.length > 0;
     if (needsInstrument && !t.instrument) throw new Error(`track ${t.id}: needs an instrument (${INSTRUMENT_NAMES.join(', ')})`);
-    if (t.instrument && !INSTRUMENT_NAMES.includes(t.instrument)) {
+    if (t.instrument && !Object.hasOwn(INSTRUMENTS, t.instrument)) {
       const hint = suggest(t.instrument, INSTRUMENT_NAMES, INSTRUMENT_ALIASES);
       throw new Error(`track ${t.id}: unknown instrument "${t.instrument}"${hint ? `; did you mean "${hint}"?` : ''}. Known: ${INSTRUMENT_NAMES.join(', ')}`);
     }

@@ -638,6 +638,59 @@ export const PALETTES: readonly PaletteSpec[] = [
       ],
     },
   },
+  {
+    id: 'aqua-ringtone',
+    title: 'Liquid Crystal / Aqua Ringtone & Calm UI',
+    keywords: ['water', 'aqua', 'liquid', 'ringtone', 'iphone', 'glass', 'drop', 'ripple', 'calm', 'ui', 'notification'],
+    minTier: 'lite',
+    tempo: { bpm: 112, meter: '4/4' },
+    recommendedKeys: ['G major', 'F major', 'C major', 'D major'],
+    cast: [
+      { role: 'lead', instrument: 'water-drop', playingTip: 'crystalline Minnaert droplet melody in D5-A5 (let-ring arpeggios or crisp 8ths)' },
+      { role: 'harmony', instrument: 'liquid-glass', playingTip: 'shimmering bowed-glass + bubble pad chords around G4' },
+      { role: 'texture', instrument: 'marimba', studioUpgrade: 'kalimba', playingTip: 'warm wooden harmonic support panned slightly left' },
+      { role: 'rhythm', instrument: 'ripple', playingTip: 'flat FX track: omit pitch in notes ({ at: "1:1", duration: 0.6 }) for gentle water ripples' },
+      { role: 'bass', instrument: 'felt-piano', playingTip: 'soft warm root support in G3-D4' },
+    ],
+    arrangementTips: [
+      'Combine water-drop (pitched Minnaert melody) with liquid-glass (airy glass pad) and unpitched ripple/droplet tracks — all live flat under instrument.',
+      'Leave 25–35% air between melody drops so each upward bubble chirp resolves cleanly.',
+    ],
+    starter: {
+      tempo: { bpm: 112, meter: '4/4' },
+      key: 'G major',
+      sections: [{ id: 'chime', at: '1:1' }, { id: 'bloom', at: '3:1' }],
+      tracks: [
+        {
+          id: 'glass',
+          instrument: 'liquid-glass',
+          chords: [{ progression: 'Gmaj7 Em9 Cadd9 D6', per: '1bar', style: 'pad', register: 'G4', voicing: 'open' }],
+        },
+        {
+          id: 'drops',
+          instrument: 'water-drop',
+          follow: 'glass',
+          patterns: [{ grid: '1/8', notes: '5 . 8 10 . 8 5 3' }],
+        },
+        {
+          id: 'wood',
+          instrument: 'marimba',
+          pan: -0.25,
+          gain: -2,
+          chords: [{ in: ['bloom'], progression: 'Gmaj7 Em9 Cadd9 D6', per: '1bar', style: 'arp-up', register: 'D4' }],
+        },
+        {
+          id: 'ripples',
+          instrument: 'ripple',
+          gain: -4,
+          notes: [
+            { at: '1:1', duration: 0.65, velocity: 0.65 },
+            { at: '3:1', duration: 0.8, velocity: 0.8 },
+          ],
+        },
+      ],
+    },
+  },
 ];
 
 export interface PaletteQuery {

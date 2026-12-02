@@ -1,10 +1,10 @@
 # Writing a visualtone score
 
-You are writing a JSON score that `visualtone` (25 built-in Lite instruments + SFX) or `visualtonestudio` (all 82 instruments) renders offline into a mastered WAV file.
+You are writing a JSON score that `visualtone` (47 built-in Lite voices: synths, drums, liquid/glass, nature & FX) or `visualtonestudio` (all 104 voices) renders offline into a mastered WAV file.
 
-**Do not browse all 82 instruments at once, and do not invent mix knobs.** Every instrument already has pre-calibrated gain, stage pan, reverb space, low-cut EQ, and default register. Follow this 4-step loop:
+**Do not browse all 104 voices at once, and do not invent mix knobs.** Every voice — whether musical instrument, liquid synth, nature ambience, or transition SFX — lives flat under `instrument` with pre-calibrated gain, pan, space, and EQ. Follow this 4-step loop:
 
-1. **Pick a palette (`palette`)**: Call `palette({ genre: "..." })` (e.g. `"lofi-chill"`, `"indie-folk"`, `"cyberpunk-drive"`, `"funk-groove"`, `"synth-pop"`, `"tech-product"`, `"acid-techno"`, `"jazz-noir"`, `"bossa-lounge"`, `"rock-anthem"`, `"east-asian-cinema"`, `"cinematic-epic"`). It gives you a pre-balanced **5-track complementary cast** (`rhythm / bass / harmony / lead / texture`) and a working starter JSON.
+1. **Pick a palette (`palette`)**: Call `palette({ genre: "..." })` (e.g. `"lofi-chill"`, `"indie-folk"`, `"cyberpunk-drive"`, `"funk-groove"`, `"synth-pop"`, `"tech-product"`, `"acid-techno"`, `"aqua-ringtone"`, `"jazz-noir"`, `"bossa-lounge"`, `"rock-anthem"`, `"east-asian-cinema"`, `"cinematic-epic"`). It gives you a pre-balanced **5-track complementary cast** (`rhythm / bass / harmony / lead / texture`) and a working starter JSON.
 2. **Write harmony once, lock the band with `follow`**: Put `chords` on **one** primary harmony track, then set `"follow": "<harmonyTrackId>"` on bass, arpeggio, and counter-melody tracks using chord degrees (`1`, `3`, `5`, `7`, `8`, `b7`, `9`, `10`). Nothing clashes or drifts out of key.
 3. **Render & read the ear (`render`)**: Call `render` and read the returned mix report (`timeline`, per-track dB/share, 4-band spectrum, `!` issues, and `~` coaching hints such as `mid-crowding`).
 4. **Revise once**: Fix any `!` issues (`out-of-key`, `out-of-range`, `pattern-fit`, `flat-velocity`, `voice-masked`) or `~` mix hints, then re-render.
@@ -74,25 +74,27 @@ All three 12-piece drum kits — `"drums"` (electronic/808), `"acoustic-drums"` 
 - **One-word grooves (`"groove"`)**: `"four-on-the-floor"`, `"boom-bap"`, `"lofi-lazy"`, `"funk-pocket"`, `"indie-pop"`, `"rock-backbeat"`, `"bossa-nova"`, `"trap-halftime"`, `"breakbeat"`, `"waltz-brush"`.
 - **Custom or layered `steps`**: `{ "kick": "X..g..x...x.....", "snare": "....X..g....X..." }` (`X` = accent `1.0`, `x` = normal `0.8`, `g` = ghost `0.35`, `.` = rest; `|` and spaces are visual dividers only). You can combine `"groove"` + `"steps"` to override individual drums.
 
-## 4. Instrument tiers (25 Lite + 57 Studio = 82)
+## 4. Flat unified voice catalog (47 Lite + 57 Studio = 104)
 
-Need to swap one slot in a palette? Query `instruments({ role: "lead", genre: "jazz" })` instead of listing everything:
-- **Lite (`visualtone`, 25 built-in)**:
+All voices live flat under `instrument` and belong to **one of 8 mutually-exclusive families**: `keys`, `strings`, `plucked`, `winds`, `brass`, `mallets`, `drums`, `fx`. Query `instruments({ query: "water" })` or `instruments({ family: "fx" })` or `instruments({ role: "lead", genre: "jazz" })` instead of listing everything:
+- **Lite (`visualtone`, 47 built-in)**:
   - *Drums (3)*: `drums`, `acoustic-drums`, `hand-perc`
   - *Bass (6)*: `bass`, `sub`, `synth-bass`, `upright-bass`, `reese-bass`, `acid-bass`
   - *Keys & Pads (10)*: `piano`, `felt-piano`, `epiano`, `fm-epiano`, `clavinet`, `organ`, `pad`, `sweep-pad`, `strings`, `supersaw`
-  - *Guitars, Plucks, Leads & Mallets (6)*: `acoustic-guitar`, `pluck`, `arp-pluck`, `lead`, `bell`, `marimba`
+  - *Guitars, Plucks, Leads & Mallets (8)*: `acoustic-guitar`, `pluck`, `arp-pluck`, `lead`, `bell`, `marimba`, `water-drop` (Minnaert pitched liquid melody), `liquid-glass` (bowed glass + bubble pad)
+  - *Nature & FX (20, unpitched)*: `droplet`, `bubble`, `ripple`, `stream`, `rain`, `wind`, plus `whoosh`, `riser`, `downlifter`, `swell`, `impact`, `boom`, `hit`, `pop`, `click`, `tick`, `type`, `glitch`, `shimmer`, `chime`
 - **Studio (`visualtonestudio`, +57 acoustic, orchestral, solo & world)**:
   - *Guitars & Folk Strings*: `nylon-guitar`, `overdrive-guitar`, `jazz-guitar`, `folk-harp`, `dulcimer`, `bowed-psaltery`
   - *Solo Jazz/Film Winds & Brass*: `tenor-sax`, `alto-sax`, `soprano-sax`, `muted-trumpet`, `trombone`, `bassoon`, `english-horn`, `bass-clarinet`, `harmonica`, `accordion`, `flute`, `oboe`, `clarinet`, `piccolo`, `horn`, `trumpet`, `tuba`
   - *Symphonic Sections & Choir*: `violins`, `violins2`, `violas`, `cellos`, `basses`, `violin`, `cello`, `flutes`, `oboes`, `clarinets`, `bassoons`, `horns`, `trumpets`, `trombones`, `choir`
   - *Keys, Concert Percussion & World*: `grand-piano`, `upright-piano`, `harpsichord`, `pipe-organ`, `renaissance-organ`, `celesta`, `harp`, `timpani`, `percussion` (22 hits), `glockenspiel`, `xylophone`, `chimes`, `tubular-glock`, `guzheng`, `kalimba`, `balafon`, `ocarina`, `recorder`, `pan-flute`
 
-## 5. Dynamics, orchestral articulations, voice ducking & SFX
+## 5. Dynamics, orchestral articulations, voice ducking & flat FX
 
 - **Dynamics (`dynamics` on score or track)**: Marks `"ppp" "pp" "p" "mp" "mf" "f" "ff" "fff"` or `0..1`, or hairpin curves `[{ "at": "1:1", "level": "p" }, { "at": "9:1", "level": "ff" }]`. Sustained Studio strings, winds, brass, and rolls swell continuously mid-note!
 - **Studio articulations (`articulation`)**: Strings (`sustain`, `marcato`, `staccato`, `pizzicato`, `tremolo`, solo violin `spiccato`), winds/brass (`sustain`, `marcato`, `staccato`), timpani (`hit`, `roll`, `roll-crescendo`). Do not set `articulation` on Lite synth tracks.
-- **Video narration & SFX**: Put voiceover clips on a `"role": "voice"` track (`clips: [{ "src": "vo.wav", "at": 0.5 }]`) — all `"role": "music"` tracks duck and scoop `2.5 kHz` automatically (`duck: "auto"`). Put transitions (`whoosh`, `riser`, `downlifter`, `swell`, `impact`, `boom`, `hit`, `pop`, `click`, `tick`, `type`, `glitch`, `shimmer`, `chime`) on a `"role": "sfx"` track (`whoosh` peaks at `at`; `riser` arrives at `at`).
+- **Flat nature & FX tracks (omit `pitch`)**: Any `family: "fx"` voice (`rain`, `stream`, `ripple`, `droplet`, `bubble`, `wind`, `whoosh`, `riser`, `chime`, etc.) can be written just like an instrument track with `notes` and **no `pitch`**: `{ "id": "rain", "instrument": "rain", "notes": [{ "at": "1:1", "duration": "4bars", "velocity": 0.5 }] }`. Legacy `"role": "sfx"` with `sfx: [...]` also remains supported.
+- **Video narration**: Put voiceover clips on a `"role": "voice"` track (`clips: [{ "src": "vo.wav", "at": 0.5 }]`) — all `"role": "music"` tracks duck and scoop `2.5 kHz` automatically (`duck: "auto"`).
 
 ## 6. Three rules that make AI music sound human
 

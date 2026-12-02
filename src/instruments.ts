@@ -7,6 +7,16 @@
  * vocal dip, and center octave so AI scores need zero synthesizer knobs.
  */
 import { ORCHESTRA, type OrchestralSpec } from './orchestra.js';
+import {
+  PROCEDURAL_VOICES,
+  _onVoiceRegistered,
+  type VoiceFamily,
+  type VoicePluginInfo,
+} from './voices.js';
+
+export const VOICE_FAMILIES: readonly VoiceFamily[] = [
+  'keys', 'strings', 'plucked', 'winds', 'brass', 'mallets', 'drums', 'fx',
+] as const;
 
 export type MusicalRole = 'rhythm' | 'bass' | 'harmony' | 'lead' | 'texture';
 
@@ -44,7 +54,9 @@ export function drumFromMidi(midi: number): DrumName {
 }
 
 export interface InstrumentInfo {
-  kind: 'synth' | 'drums' | 'sampled';
+  kind: 'synth' | 'drums' | 'sampled' | 'procedural';
+  /** Mutually-exclusive flat voice family (`keys`, `strings`, `plucked`, `winds`, `brass`, `mallets`, `drums`, `fx`). */
+  family?: VoiceFamily;
   /** Playable midi range. Notes outside it are reported, not moved. */
   range: [number, number];
   /** Where chord degrees sit when the part doesn't name an octave. */
@@ -59,10 +71,14 @@ export interface InstrumentInfo {
   /** Fixed high-pass, Hz. Keeps mud out without a score field. */
   lowCut?: number;
   tail: number;
+  /** Unpitched atmosphere / transition / impact voice: `notes` may omit `pitch` and skip key/range checks. */
+  unpitched?: boolean;
   /** Musical arrangement roles for AI palette & catalog filtering. */
   roles?: MusicalRole[];
   /** Genre/mood tags for AI palette & catalog filtering. */
   genres?: string[];
+  /** Flat searchable keywords for AI discovery (e.g. `water`, `ringtone`, `ambient`). */
+  tags?: string[];
   /** Short acoustic character summary for AI models. */
   description?: string;
   /** Studio metadata (requires `visualtonestudio` to render). */
@@ -206,9 +222,56 @@ export const INSTRUMENTS: Record<string, InstrumentInfo> = {
   },
 
   ...ORCHESTRA,
+  ...PROCEDURAL_VOICES,
 };
 
 export const INSTRUMENT_NAMES = Object.keys(INSTRUMENTS);
+
+_onVoiceRegistered((name: string, info: VoicePluginInfo) => {
+  INSTRUMENTS[name] = info;
+  if (!INSTRUMENT_NAMES.includes(name)) INSTRUMENT_NAMES.push(name);
+});
+
+const MALLET_NAMES = new Set([
+  'bell', 'marimba', 'glockenspiel', 'xylophone', 'chimes',
+  'tubular-glock', 'kalimba', 'balafon', 'water-drop', 'liquid-glass',
+]);
+const PLUCKED_NAMES = new Set([
+  'bass', 'upright-bass', 'pluck', 'acoustic-guitar', 'arp-pluck',
+  'nylon-guitar', 'overdrive-guitar', 'jazz-guitar', 'harp', 'folk-harp',
+  'dulcimer', 'guzheng',
+]);
+const WIND_NAMES = new Set(['ocarina', 'pan-flute', 'recorder']);
+
+/** Resolve the single mutually-exclusive flat voice family for any instrument. */
+export function voiceFamilyOf(name: string, info: InstrumentInfo): VoiceFamily {
+  if (info.family) return info.family;
+  if (info.kind === 'drums' || name === 'percussion' || name === 'timpani') return 'drums';
+  if (MALLET_NAMES.has(name)) return 'mallets';
+  if (PLUCKED_NAMES.has(name)) return 'plucked';
+  if (WIND_NAMES.has(name)) return 'winds';
+  if (info.sampled) {
+    switch (info.sampled.family) {
+      case 'strings':
+      case 'choir':
+        return 'strings';
+      case 'woodwinds':
+        return 'winds';
+      case 'brass':
+        return 'brass';
+      case 'guitars':
+        return 'plucked';
+      case 'keys':
+        return 'keys';
+      case 'percussion':
+        return 'mallets';
+      case 'world':
+        return 'plucked';
+    }
+  }
+  if (name === 'strings') return 'strings';
+  return 'keys';
+}
 
 /** Common aliases an AI model may write, mapped to canonical catalog names. */
 export const INSTRUMENT_ALIASES: Record<string, string> = {
@@ -273,4 +336,18 @@ export const INSTRUMENT_ALIASES: Record<string, string> = {
   'bamboo-flute': 'pan-flute',
   shakuhachi: 'pan-flute',
   dizi: 'pan-flute',
+  water: 'water-drop',
+  aqua: 'water-drop',
+  'water-drops': 'water-drop',
+  'water-droplet': 'droplet',
+  'glass-bell': 'liquid-glass',
+  ripples: 'ripple',
+  pond: 'ripple',
+  brook: 'stream',
+  river: 'stream',
+  breeze: 'wind',
+  swoosh: 'whoosh',
+  woosh: 'whoosh',
+  swish: 'whoosh',
+  ding: 'chime',
 };

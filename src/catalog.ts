@@ -1,19 +1,27 @@
-/** The instrument list as structured data, with optional role/genre/tier filtering for AI tools. */
-import { DRUM_NAMES, INSTRUMENTS, type MusicalRole } from './instruments.js';
+/** Flat unified voice catalog with mutually-exclusive family, keyword query, and role/genre filtering for AI tools. */
+import { DRUM_NAMES, INSTRUMENTS, voiceFamilyOf, type MusicalRole } from './instruments.js';
 import { midiToName } from './theory.js';
+import type { VoiceFamily } from './voices.js';
 
 export interface CatalogEntry {
   name: string;
+  /** Single mutually-exclusive flat family (`keys`, `strings`, `plucked`, `winds`, `brass`, `mallets`, `drums`, `fx`). */
+  family: VoiceFamily;
+  /** Legacy grouping alias (Studio family or flat family). */
   group: string;
-  /** `'lite'` built into visualtone via prebuilt Rust core; `'studio'` requires `visualtonestudio`. */
+  /** `'lite'` built into visualtone with zero dependencies; `'studio'` requires `visualtonestudio`. */
   tier: 'lite' | 'studio';
-  /** Arrangement roles this instrument naturally fills (`rhythm`, `bass`, `harmony`, `lead`, `texture`). */
+  /** True for unpitched nature/transition/drum voices where `notes` may omit `pitch`. */
+  unpitched: boolean;
+  /** Arrangement roles this voice naturally fills (`rhythm`, `bass`, `harmony`, `lead`, `texture`). */
   roles: MusicalRole[];
-  /** Genre/mood tags (`lofi`, `folk`, `jazz`, `pop`, `rock`, `electronic`, `cyberpunk`, `orchestral`, `cinematic`, `world`). */
+  /** Genre/mood tags (`lofi`, `folk`, `jazz`, `pop`, `rock`, `electronic`, `cyberpunk`, `orchestral`, `cinematic`, `world`, `ringtone`, `nature`). */
   genres: string[];
+  /** Flat searchable keywords (e.g. `water`, `droplet`, `ringtone`, `ambient`). */
+  tags: string[];
   /** Concise character summary so an AI model picks appropriate timbres without guessing. */
   description: string;
-  /** Playable range as note names, e.g. "G3-C7". */
+  /** Playable range as note names, e.g. "G3-C7", or "-" for unpitched voices. */
   range: string;
   /** Where chords and degrees sit when no register is given. */
   center: string;
@@ -25,6 +33,10 @@ export interface CatalogEntry {
 }
 
 export interface CatalogFilter {
+  /** Free-text keyword search across name, family, tags, genres, roles, and description (e.g. `"water"`, `"ringtone"`, `"rain"`). */
+  query?: string;
+  /** Mutually-exclusive flat family (`keys`, `strings`, `plucked`, `winds`, `brass`, `mallets`, `drums`, `fx`). */
+  family?: VoiceFamily | string;
   tier?: 'lite' | 'studio';
   role?: MusicalRole | string;
   genre?: string;
@@ -33,16 +45,21 @@ export interface CatalogFilter {
 
 export function catalog(filter?: CatalogFilter): CatalogEntry[] {
   const entries = Object.entries(INSTRUMENTS).map(([name, info]) => {
-    const group = info.sampled?.family ?? (info.kind === 'drums' ? 'drums' : 'synth');
+    const family = voiceFamilyOf(name, info);
+    const group = info.sampled?.family ?? (info.kind === 'drums' ? 'drums' : info.kind === 'procedural' ? family : 'synth');
     const isStudio = info.kind === 'sampled';
+    const isUnpitched = Boolean(info.unpitched || info.kind === 'drums' || info.sampled?.hits);
     const entry: CatalogEntry = {
       name,
+      family,
       group,
       tier: isStudio ? 'studio' : 'lite',
+      unpitched: isUnpitched,
       roles: info.roles ?? (info.kind === 'drums' ? ['rhythm'] : ['harmony']),
       genres: info.genres ?? (isStudio ? ['orchestral'] : ['electronic']),
+      tags: info.tags ?? [],
       description: info.description ?? name,
-      range: info.kind === 'drums' || info.sampled?.hits ? '-' : `${midiToName(info.range[0])}-${midiToName(info.range[1])}`,
+      range: isUnpitched ? '-' : `${midiToName(info.range[0])}-${midiToName(info.range[1])}`,
       center: midiToName(info.center),
       sampled: isStudio,
     };
@@ -56,6 +73,8 @@ export function catalog(filter?: CatalogFilter): CatalogEntry[] {
   });
 
   if (!filter) return entries;
+  const wantQuery = filter.query?.trim().toLowerCase();
+  const wantFamily = filter.family?.trim().toLowerCase();
   const wantTier = filter.tier?.toLowerCase();
   const wantRole = filter.role?.toLowerCase();
   const wantGenre = filter.genre?.toLowerCase();
@@ -63,9 +82,23 @@ export function catalog(filter?: CatalogFilter): CatalogEntry[] {
 
   return entries.filter((e) => {
     if (wantTier && e.tier !== wantTier) return false;
+    if (wantFamily && e.family.toLowerCase() !== wantFamily) return false;
     if (wantRole && !e.roles.some((r) => r.toLowerCase() === wantRole)) return false;
     if (wantGenre && !e.genres.some((g) => g.toLowerCase().includes(wantGenre) || wantGenre.includes(g.toLowerCase()))) return false;
-    if (wantGroup && e.group.toLowerCase() !== wantGroup) return false;
+    if (wantGroup && e.group.toLowerCase() !== wantGroup && e.family.toLowerCase() !== wantGroup) return false;
+    if (wantQuery) {
+      const hay = [
+        e.name,
+        e.family,
+        e.group,
+        e.description,
+        ...e.roles,
+        ...e.genres,
+        ...e.tags,
+      ].join(' ').toLowerCase();
+      const terms = wantQuery.split(/\s+/).filter(Boolean);
+      if (!terms.every((t) => hay.includes(t))) return false;
+    }
     return true;
   });
 }

@@ -12,6 +12,7 @@ import { INSTRUMENTS, type InstrumentInfo } from './instruments.js';
 import { LITE_STRIP_DEFAULTS, isDrumKitVoice, rustCore, rustLiteInstrument } from './rust-core.js';
 import type { Score, Track } from './schema.js';
 import { renderSfx } from './sfx.js';
+import { getVoiceEngine } from './voices.js';
 import { type DecodedWav, decodeWav } from './wav.js';
 
 export type Stereo = [Float32Array, Float32Array];
@@ -92,13 +93,15 @@ function hash(s: string): number {
   return h >>> 0;
 }
 
-/** The built-in Lite instrument for a track (compiled Rust Electronic HN + Studio Drum OLA). */
+/** The built-in Lite instrument for a track (registered procedural/plugin voices + Rust Electronic HN + Studio Drum OLA). */
 export function liteInstrument(track: Track, notes: readonly CompiledNote[] = []): Instrument {
   const info: InstrumentInfo | undefined = track.instrument ? INSTRUMENTS[track.instrument] : undefined;
   if (!info) throw new Error(`track ${track.id}: unknown instrument "${track.instrument ?? ''}"`);
+  const plugin = track.instrument ? getVoiceEngine(track.instrument, track, notes) : undefined;
+  if (plugin) return plugin;
   if (info.kind === 'sampled') {
     throw new Error(
-      `track ${track.id}: "${track.instrument}" is a Studio instrument and requires visualtonestudio (Lite includes 25 built-in electronic/acoustic voices, 3 drum kits, and SFX)`,
+      `track ${track.id}: "${track.instrument}" is a Studio instrument and requires visualtonestudio (Lite includes 47 built-in voices: 22 synths, 3 drum kits, and 22 procedural/nature/FX)`,
     );
   }
   const inst = rustLiteInstrument(track, notes);

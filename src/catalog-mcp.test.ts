@@ -8,8 +8,10 @@ import {
   DRUM_NAMES,
   ELECTRONIC_VOICES,
   GROOVE_NAMES,
+  INSTRUMENT_NAMES,
   INSTRUMENTS,
   PALETTES,
+  VOICE_FAMILIES,
   analyze,
   catalog,
   chokeAfter,
@@ -17,6 +19,7 @@ import {
   findPalettes,
   midiToName,
   parseScore,
+  registerVoice,
   render,
 } from './index.js';
 
@@ -111,11 +114,25 @@ test('a pattern that does not divide its section is reported', () => {
   assert.deepEqual(make('C4 . E4 . G4 . E4'), ['pattern-fit']);
 });
 
-test('catalog exposes 82 instruments (25 Lite + 57 Studio) and filters cleanly by tier, role, genre, and group', () => {
+test('catalog exposes 104 flat voices (47 Lite + 57 Studio) across 8 mutually-exclusive families and filters cleanly by query, family, tier, role, genre, and group', () => {
   const all = catalog();
-  assert.equal(all.length, 82);
-  assert.equal(catalog({ tier: 'lite' }).length, 25);
+  assert.equal(all.length, 104);
+  assert.equal(catalog({ tier: 'lite' }).length, 47);
   assert.equal(catalog({ tier: 'studio' }).length, 57);
+
+  const familySet = new Set<string>(VOICE_FAMILIES);
+  assert.equal(familySet.size, 8);
+  for (const entry of all) {
+    assert.ok(familySet.has(entry.family), `${entry.name} has valid family ${entry.family}`);
+  }
+
+  const waterMatches = catalog({ query: 'water' }).map((i) => i.name);
+  assert.ok(waterMatches.includes('water-drop') && waterMatches.includes('liquid-glass') && waterMatches.includes('ripple') && waterMatches.includes('stream'));
+
+  const fxVoices = catalog({ family: 'fx' });
+  assert.equal(fxVoices.length, 20);
+  assert.ok(fxVoices.every((v) => v.unpitched === true));
+  assert.ok(fxVoices.some((v) => v.name === 'rain') && fxVoices.some((v) => v.name === 'whoosh'));
 
   const jazzLeads = catalog({ role: 'lead', genre: 'jazz' }).map((i) => i.name);
   assert.ok(jazzLeads.includes('tenor-sax') && jazzLeads.includes('muted-trumpet'));
@@ -125,6 +142,7 @@ test('catalog exposes 82 instruments (25 Lite + 57 Studio) and filters cleanly b
 
   const violins = all.find((i) => i.name === 'violins')!;
   assert.equal(violins.tier, 'studio');
+  assert.equal(violins.family, 'strings');
   assert.deepEqual(violins.articulations, ['sustain', 'marcato', 'staccato', 'pizzicato', 'tremolo']);
   assert.equal(violins.range, 'G3-C7');
   assert.ok(all.find((i) => i.name === 'percussion')!.hits!.includes('cymbals'));
@@ -133,10 +151,66 @@ test('catalog exposes 82 instruments (25 Lite + 57 Studio) and filters cleanly b
   assert.equal(epiano.sampled, false);
 });
 
+test('flat procedural liquid/nature/FX voices render without pitch, keep legacy sfx compatible, and support registerVoice()', () => {
+  const flatScore = parseScore({
+    tempo: { bpm: 112 },
+    key: 'G major',
+    tracks: [
+      { id: 'glass', instrument: 'liquid-glass', chords: [{ progression: 'Gmaj7 D6', per: '1bar', style: 'pad', register: 'G4' }] },
+      { id: 'drop', instrument: 'water-drop', notes: [{ at: '1:1', pitch: 'G5', duration: '1/4' }, { at: '1:3', pitch: 'D5', duration: '1/4' }] },
+      { id: 'rip', instrument: 'ripple', notes: [{ at: '1:1', duration: 0.6, velocity: 0.7 }] },
+      { id: 'rain', instrument: 'rain', notes: [{ at: '1:1', duration: 1.5, velocity: 0.5 }] },
+      { id: 'whoosh', instrument: 'whoosh', notes: [{ at: '2:1', velocity: 0.8 }] },
+      { id: 'legacy', role: 'sfx', sfx: [{ type: 'chime', at: '1:2', size: 0.5 }] },
+    ],
+  });
+  const compiled = compile(flatScore);
+  assert.deepEqual(compiled.issues, [], 'flat liquid/nature/FX tracks trigger zero out-of-key/out-of-range issues');
+  const rendered = render(flatScore);
+  assert.ok(rendered.left.every(Number.isFinite));
+  assert.ok(rendered.left.some((v) => Math.abs(v) > 0.01));
+
+  assert.throws(
+    () => compile(parseScore({ tracks: [{ id: 'p', instrument: 'piano', notes: [{ at: 0 }] }] })),
+    /missing "pitch"/,
+  );
+
+  registerVoice('test-spark', {
+    info: {
+      kind: 'procedural',
+      family: 'fx',
+      unpitched: true,
+      tags: ['spark', 'plugin-test'],
+      description: 'Test custom plugin spark voice',
+      range: [48, 84],
+      center: 60,
+      gain: -2,
+      pan: 0,
+      space: 0.2,
+      vocalDip: 0,
+      tail: 0.3,
+      roles: ['texture'],
+      genres: ['sfx'],
+    },
+    create: () => ({
+      renderNote: (note, _midi, ctx) => {
+        const n = Math.max(128, Math.round(note.duration * ctx.sampleRate));
+        const out = new Float32Array(n);
+        for (let i = 0; i < n; i++) out[i] = Math.sin((2 * Math.PI * 880 * i) / ctx.sampleRate) * Math.exp((-6 * i) / n) * note.velocity * 0.4;
+        return out;
+      },
+    }),
+  });
+  assert.ok(INSTRUMENT_NAMES.includes('test-spark'));
+  assert.ok(catalog({ query: 'plugin-test' }).some((e) => e.name === 'test-spark'));
+  const customRender = render(parseScore({ tracks: [{ id: 'sp', instrument: 'test-spark', notes: [{ at: 0, duration: 0.2 }] }] }));
+  assert.ok(customRender.left.every(Number.isFinite) && customRender.left.some((v) => Math.abs(v) > 0.01));
+});
+
 test('zero-knob AI composition helpers: palettes, fingerpick, offbeat, grooves, and mid-crowding diagnosis', () => {
-  assert.equal(PALETTES.length, 12);
+  assert.equal(PALETTES.length, 13);
   const litePalettes = findPalettes({ tier: 'lite' });
-  assert.equal(litePalettes.length, 12);
+  assert.equal(litePalettes.length, 13);
   for (const p of litePalettes) {
     const parsed = parseScore(p.starter);
     const compiled = compile(parsed);
@@ -203,10 +277,11 @@ test('MCP server: initialize, list 5 tools, palette, filtered instruments, valid
   send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'guide', arguments: {} } });
   send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'palette', arguments: { genre: 'lofi' } } });
   send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'instruments', arguments: { tier: 'lite', role: 'bass' } } });
+  send({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'instruments', arguments: { query: 'water' } } });
   child.stdin.end();
   await new Promise((done) => child.on('close', done));
   const byId = new Map(lines.map((l) => JSON.parse(l)).map((m) => [m.id, m]));
-  assert.equal(byId.size, 7);
+  assert.equal(byId.size, 8);
   assert.equal(byId.get(1).result.serverInfo.name, 'visualtone');
   assert.deepEqual(byId.get(2).result.tools.map((t: { name: string }) => t.name), ['guide', 'palette', 'instruments', 'validate', 'render']);
   assert.match(byId.get(3).result.content[0].text, /^ok: 1 tracks[\s\S]*out-of-key/);
@@ -217,4 +292,6 @@ test('MCP server: initialize, list 5 tools, palette, filtered instruments, valid
   const liteBass = JSON.parse(byId.get(7).result.content[0].text) as Array<{ name: string }>;
   assert.equal(liteBass.length, 6);
   assert.ok(liteBass.some((x) => x.name === 'upright-bass'));
+  const waterVoices = JSON.parse(byId.get(8).result.content[0].text) as Array<{ name: string }>;
+  assert.ok(waterVoices.some((x) => x.name === 'water-drop') && waterVoices.some((x) => x.name === 'ripple'));
 });

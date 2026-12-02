@@ -59,14 +59,16 @@ function makeTools(defaultTier: 'lite' | 'studio') {
     {
       name: 'instruments',
       description:
-        'List instruments with tier, roles (rhythm/bass/harmony/lead/texture), genres, range, articulations, and drum/percussion hits. Pass role or genre to filter instead of loading all 82.',
+        'Search the flat unified voice catalog (104 voices: musical instruments, liquid/glass melodic synths, nature ambience, and UI/transition FX). Filter by free-text query, mutually-exclusive family (keys/strings/plucked/winds/brass/mallets/drums/fx), role, genre, or tier.',
       inputSchema: {
         type: 'object',
         properties: {
-          tier: { description: 'Filter by "lite" or "studio".', type: 'string', enum: ['lite', 'studio'] },
+          query: { description: 'Free-text search across name, description, family, tags, and genres (e.g. "water", "rain", "ringtone", "whoosh", "piano").', type: 'string' },
+          family: { description: 'Mutually-exclusive voice family: "keys", "strings", "plucked", "winds", "brass", "mallets", "drums", or "fx".', type: 'string' },
+          tier: { description: 'Filter by "lite" (47 built-in voices) or "studio" (57 sampled orchestral/acoustic voices).', type: 'string', enum: ['lite', 'studio'] },
           role: { description: 'Filter by arrangement role: "rhythm", "bass", "harmony", "lead", or "texture".', type: 'string' },
-          genre: { description: 'Filter by genre tag (e.g. "lofi", "folk", "jazz", "pop", "rock", "electronic", "cyberpunk", "orchestral", "cinematic", "world").', type: 'string' },
-          group: { description: 'Filter by instrument family (e.g. "drums", "synth", "guitars", "strings", "woodwinds", "brass", "keys", "percussion", "world").', type: 'string' },
+          genre: { description: 'Filter by genre/mood tag (e.g. "lofi", "folk", "jazz", "ambient", "ringtone", "sfx", "nature", "cinematic").', type: 'string' },
+          group: { description: 'Legacy alias for family/sub-group filtering.', type: 'string' },
         },
       },
     },
@@ -93,6 +95,8 @@ type Args = {
   score?: unknown;
   path?: string;
   out?: string;
+  query?: string;
+  family?: string;
   genre?: string;
   tier?: 'lite' | 'studio';
   role?: string;
@@ -126,6 +130,8 @@ async function call(
     case 'instruments':
       return JSON.stringify(
         catalog({
+          query: args.query,
+          family: args.family,
           tier: args.tier,
           role: args.role,
           genre: args.genre,

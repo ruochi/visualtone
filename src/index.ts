@@ -39,11 +39,22 @@ export {
   INSTRUMENT_ALIASES,
   INSTRUMENT_NAMES,
   INSTRUMENTS,
+  VOICE_FAMILIES,
+  voiceFamilyOf,
   type DrumKitName,
   type DrumName,
   type InstrumentInfo,
   type MusicalRole,
 } from './instruments.js';
+export {
+  PROCEDURAL_VOICES,
+  getVoiceEngine,
+  registerVoice,
+  type RegisteredVoice,
+  type VoiceFactory,
+  type VoiceFamily,
+  type VoicePluginInfo,
+} from './voices.js';
 export {
   ELECTRONIC_VOICES,
   LITE_STRIP_DEFAULTS,

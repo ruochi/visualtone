@@ -197,6 +197,8 @@ const LET_RING_CHORD_INSTRUMENTS = new Set<string>([
   'fm-epiano',
   'celesta',
   'bell',
+  'water-drop',
+  'liquid-glass',
 ]);
 
 /** Extend broken-chord notes so each string/key rings across the chord until re-struck or chord change. */
@@ -344,9 +346,13 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
   if (!score.duration && sections.length) contentEnd = Math.max(contentEnd, sections[sections.length - 1].at);
   for (const track of score.tracks) {
     const label = (d: string) => where(track, d);
+    const trackInfo = track.instrument ? INSTRUMENTS[track.instrument] : undefined;
+    const defaultNoteDur = trackInfo?.unpitched
+      ? (SFX_DURATION[track.instrument as SfxName] ?? 0.5)
+      : (tempo ? durationSeconds('1/4', tempo, label('note')) : 0.25);
     for (const note of track.notes) {
       const at = resolveTime(note.at, label('note'));
-      const dur = lengthOf(note.duration, label('note duration'), tempo ? durationSeconds('1/4', tempo, label('note')) : 0.25);
+      const dur = lengthOf(note.duration, label('note duration'), defaultNoteDur);
       contentEnd = Math.max(contentEnd, at + dur);
     }
     for (const e of track.sfx) {
@@ -526,13 +532,23 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
     const info = track.instrument ? INSTRUMENTS[track.instrument] : undefined;
     const notes: CompiledNote[] = [];
     const sfx: CompiledSfx[] = [];
-    const fallback = tempo ? durationSeconds('1/4', tempo, 'duration') : 0.25;
+    const fallback = info?.unpitched
+      ? (SFX_DURATION[track.instrument as SfxName] ?? 0.5)
+      : (tempo ? durationSeconds('1/4', tempo, 'duration') : 0.25);
 
     for (const note of track.notes) {
       const at = resolveTime(note.at, where(track, 'note'));
       if (at >= contentEnd) continue;
       const duration = Math.min(lengthOf(note.duration, where(track, 'note duration'), fallback), contentEnd - at);
-      const played = pitchOf(track, note.pitch, at);
+      let played: { midi: number; drum?: DrumName };
+      if (note.pitch === undefined) {
+        if (!info?.unpitched) {
+          throw new Error(where(track, 'note is missing "pitch" (only unpitched fx/nature instruments may omit pitch)'));
+        }
+        played = { midi: info.center };
+      } else {
+        played = pitchOf(track, note.pitch, at);
+      }
       notes.push({ at, duration, midi: played.midi, velocity: note.velocity, drum: played.drum, articulation: note.articulation, source: 'note' });
     }
 
@@ -820,7 +836,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       };
     });
 
-    const unpitched = info?.kind === 'drums' || !!info?.sampled?.hits || track.instrument === 'timpani';
+    const unpitched = info?.kind === 'drums' || !!info?.sampled?.hits || !!info?.unpitched || track.instrument === 'timpani';
     if (key && !unpitched) {
       const outside = notes.filter((n) => !n.drum && !inKey(n.midi, key));
       if (outside.length) {
@@ -831,7 +847,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
         });
       }
     }
-    if (info && info.kind !== 'drums' && !info.sampled?.hits) {
+    if (info && info.kind !== 'drums' && !info.sampled?.hits && !info.unpitched) {
       const out = notes.filter((n) => n.midi < info.range[0] || n.midi > info.range[1]);
       if (out.length) {
         issues.push({
