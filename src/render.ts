@@ -366,6 +366,30 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
       const x = buf[c];
       for (let i = 0; i < n; i++) x[i] = (track.lowCut ? hp.high(x[i], track.lowCut) : x[i]) * gains[c];
     }
+    if (plays && isDrumKitVoice(track.instrument) && Math.abs(track.brightness - 0.5) > 0.01) {
+      const gainDb = track.brightness < 0.5
+        ? (track.brightness - 0.5) * 10
+        : (track.brightness - 0.5) * 3;
+      const a = 10 ** (gainDb / 40);
+      const w0 = (2 * Math.PI * 3800) / sr;
+      const cw = Math.cos(w0);
+      const sw = Math.sin(w0);
+      const alpha = (sw / 2) * Math.SQRT2;
+      const twoSqrtAAlpha = 2 * Math.sqrt(a) * alpha;
+      const a0 = a + 1 - (a - 1) * cw + twoSqrtAAlpha;
+      const coeffs: [number, number, number, number, number] = [
+        (a * (a + 1 + (a - 1) * cw + twoSqrtAAlpha)) / a0,
+        (-2 * a * (a - 1 + (a + 1) * cw)) / a0,
+        (a * (a + 1 + (a - 1) * cw - twoSqrtAAlpha)) / a0,
+        (2 * (a - 1 - (a + 1) * cw)) / a0,
+        (a + 1 - (a - 1) * cw - twoSqrtAAlpha) / a0,
+      ];
+      for (let c = 0; c < 2; c++) {
+        const shelf = new Biquad(...coeffs);
+        const x = buf[c];
+        for (let i = 0; i < n; i++) x[i] = shelf.process(x[i]);
+      }
+    }
     if (useBuiltInStrip && plays && track.instrument && Object.hasOwn(LITE_STRIP_DEFAULTS, track.instrument)) {
       const p = LITE_STRIP_DEFAULTS[track.instrument];
       rustCore.runTrackStrip(

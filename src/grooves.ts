@@ -70,22 +70,21 @@ export const GROOVES: Readonly<Record<GrooveName, GrooveDef>> = {
   },
   'indie-pop': {
     grid: '1/16',
-    description: 'Upbeat indie / folk-pop groove with tambourine/shaker lift',
+    description: 'Upbeat indie / folk-pop groove with gentle offbeat shaker lift',
     steps: {
       kick: 'X.....x.X.x.....',
       snare: '....X.......X...',
-      hat: 'x.x.x.x.x.x.x.x.',
-      shaker: 'g.x.g.x.g.x.g.x.',
+      hat: 'x.g.x.g.x.g.x.g.',
+      shaker: '..g...g...g...g.',
     },
   },
   'rock-backbeat': {
     grid: '1/16',
-    description: 'Energetic rock / anthem beat with ride/hat drive and bar-end tom fill accent',
+    description: 'Energetic rock / anthem beat with phrased ride drive and bar-end tom fill accent',
     steps: {
       kick: 'X...x.x...x.....',
       snare: '....X.......X..g',
-      ride: 'X.x.x.x.X.x.x.x.',
-      hat: '....x.......x...',
+      ride: 'X.g.x.g.X.g.x.g.',
       'tom-mid': '..............x.',
       'tom-low': '...............x',
     },
