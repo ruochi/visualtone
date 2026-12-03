@@ -136,7 +136,16 @@ function loadBinding() {
     if (fs.existsSync(full)) {
       try {
         const mod = require(full);
-        return Object.assign({ backend: `native:${file}` }, mod);
+        const pakPath = path.join(__dirname, 'studio.vtpak');
+        let studioLoaded = false;
+        if (typeof mod.loadStudioPak === 'function' && fs.existsSync(pakPath)) {
+          try {
+            studioLoaded = Boolean(mod.loadStudioPak(pakPath));
+          } catch {
+            studioLoaded = false;
+          }
+        }
+        return Object.assign({ backend: `native:${file}`, studioLoaded }, mod);
       } catch (err) {
         nativeErr = err;
       }

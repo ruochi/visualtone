@@ -1,10 +1,13 @@
 /**
- * Thin MIT bridge over the prebuilt Rust electronic, acoustic-band & drum synthesis binary (`../native/index.cjs`).
- * All synthesis algorithms and fitted acoustic tables reside inside the compiled Rust binary.
+ * Thin MIT bridge over the prebuilt Rust synthesis binary (`../native/index.cjs`).
+ * Native `.node` binaries load `studio.vtpak` to render all 104 voices (22 electronic/acoustic synths,
+ * 3 drum kits, 57 Studio orchestral/acoustic/world voices, plus 22 procedural/nature/FX);
+ * pure WASM fallback supports the 47 Lite voices.
  */
 import { createRequire } from 'node:module';
-import type { CompiledNote } from './compile.js';
-import { DRUM_KITS, type DrumKitName, type DrumName } from './instruments.js';
+import { levelAt, type CompiledNote } from './compile.js';
+import { DRUM_KITS, INSTRUMENTS, type DrumKitName, type DrumName } from './instruments.js';
+import { PERCUSSION_HITS } from './orchestra.js';
 import type { Instrument, NoteContext, Stereo } from './render.js';
 import type { Track } from './schema.js';
 
@@ -14,6 +17,30 @@ interface NativeStereo {
 }
 
 export interface NativeCore {
+  backend?: string;
+  studioLoaded?: boolean;
+  loadStudioPak?(path: string): boolean;
+  hasStudioVoice?(instrument: string): boolean;
+  studioVoiceKind?(instrument: string): string | null;
+  studioTail?(instrument: string, midi: number): number | null;
+  renderOrchestral?(
+    instrument: string,
+    articulation: string,
+    midi: number,
+    velocity: number,
+    duration: number,
+    sampleRate: number,
+  ): NativeStereo;
+  renderStruck?(
+    instrument: string,
+    articulation: string,
+    hitName: string,
+    midi: number,
+    velocity: number,
+    duration: number,
+    sampleRate: number,
+    seedOffset: number,
+  ): NativeStereo;
   electronicTail(voice: string): number | null;
   renderElectronic(
     voice: string,
@@ -199,4 +226,98 @@ export function rustLiteInstrument(track: Track, notes: readonly CompiledNote[] 
     };
   }
   return undefined;
+}
+
+const STUDIO_DB_PER_LEVEL = 30;
+const STUDIO_STAGE_WIDTH = 0.75;
+
+function nearestPercHit(midi: number): string {
+  let best = 'snare';
+  let dist = 1e9;
+  for (const [name, key] of Object.entries(PERCUSSION_HITS)) {
+    const d = Math.abs(key - midi);
+    if (d < dist) {
+      dist = d;
+      best = name;
+    }
+  }
+  return best;
+}
+
+/** Prebuilt Rust Studio engine for all 57 orchestral/acoustic/world voices (via native .node + studio.vtpak). */
+export function rustStudioInstrument(track: Track): Instrument | undefined {
+  const name = track.instrument;
+  if (!name || !rustCore.studioLoaded || !rustCore.studioVoiceKind) return undefined;
+  const kind = rustCore.studioVoiceKind(name);
+  if (!kind) return undefined;
+  const info = INSTRUMENTS[name];
+  const spec = info?.sampled;
+  const center = info?.center ?? 60;
+  const baseTail = rustCore.studioTail?.(name, center) ?? info?.tail ?? 1.8;
+  const tail = Math.min(4.8, baseTail + (spec?.looseness ?? 0));
+
+  return {
+    tail,
+    renderNote: (note, midi, ctx) => {
+      const lag = spec ? Math.round(ctx.rand() * spec.looseness * ctx.sampleRate) : 0;
+      const vel127 = Math.max(1, Math.min(127, Math.round(1 + Math.max(0, Math.min(1, note.velocity)) * 126)));
+      const art = note.articulation ?? spec?.defaultArticulation ?? (kind === 'orchestral' ? 'sustain' : 'hit');
+      let l: Float32Array;
+      let r: Float32Array;
+      let allowMidNoteDynamics = false;
+
+      if (kind === 'orchestral' && rustCore.renderOrchestral) {
+        const res = rustCore.renderOrchestral(name, art, midi, vel127, Math.max(0.05, note.duration), ctx.sampleRate);
+        l = res.left;
+        r = res.right;
+        allowMidNoteDynamics = art !== 'pizzicato';
+      } else if (kind === 'struck' && rustCore.renderStruck) {
+        const hitName = name === 'percussion' ? nearestPercHit(midi) : '';
+        const seedOffset = Math.floor(ctx.rand() * 0x7fffffff) | 0;
+        const res = rustCore.renderStruck(
+          name,
+          art,
+          hitName,
+          midi,
+          vel127,
+          Math.max(0.05, note.duration),
+          ctx.sampleRate,
+          seedOffset,
+        );
+        l = res.left;
+        r = res.right;
+        allowMidNoteDynamics = art === 'roll' || art === 'roll-crescendo' || hitName.includes('roll');
+      } else {
+        throw new Error(`track ${track.id}: native Studio core missing renderer for "${name}"`);
+      }
+
+      if (allowMidNoteDynamics && ctx.dynamics.length > 1 && note.duration > 0.25) {
+        const start = levelAt(ctx.dynamics, note.at);
+        const step = Math.round(0.005 * ctx.sampleRate);
+        for (let i = 0; i < l.length; i += step) {
+          const t = note.at + i / ctx.sampleRate;
+          const db = Math.max(-30, Math.min(18, STUDIO_DB_PER_LEVEL * (levelAt(ctx.dynamics, t) - start)));
+          const g0 = 10 ** (db / 20);
+          const end = Math.min(l.length, i + step);
+          for (let j = i; j < end; j++) {
+            l[j] *= g0;
+            r[j] *= g0;
+          }
+        }
+      }
+
+      for (let i = 0; i < l.length; i++) {
+        const mid = (l[i] + r[i]) * 0.5;
+        const side = (l[i] - r[i]) * 0.5 * STUDIO_STAGE_WIDTH;
+        l[i] = mid + side;
+        r[i] = mid - side;
+      }
+      if (!lag) return [l, r];
+      const L = new Float32Array(l.length + lag);
+      const R = new Float32Array(r.length + lag);
+      L.set(l, lag);
+      R.set(r, lag);
+      return [L, R];
+    },
+  };
 }

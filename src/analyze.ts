@@ -227,6 +227,71 @@ export function analyze(score: Score, r: RenderResult): Analysis {
     if (spread < 3) notes.push(`sections differ by only ${spread.toFixed(1)} dB; the piece may feel flat. Build to a climax and drop after it`);
   }
 
+  // Long-form dynamic flatness check (non-orchestral; orchestral already checks < 6 dB above)
+  if (!orchestral && r.report.contentDuration >= 45 && loudnessRange > 0 && loudnessRange < 8) {
+    notes.push(
+      `flat-dynamics: loudness range is only ${loudnessRange.toFixed(1)} dB over ${Math.round(r.report.contentDuration)}s. Drop out pads/drums in quiet sections and shape dynamics curves (p -> ff) toward 10-14 dB`,
+    );
+  }
+
+  // Dark / muffled mix check (high + air < 10%)
+  if (r.report.contentDuration >= 20 && b.high + b.air < 10 && b.low + b.mid > 85) {
+    notes.push(
+      `dark-mix: high + air energy is only ${b.high + b.air}% (low ${b.low}%, mid ${b.mid}%). Add upper-register overtones, brighter plucks/hats, or raise brightness so the mix doesn't sound muffled`,
+    );
+  }
+
+  // Off-grid chord changes (e.g. chords bound to arbitrary speech/voiceover sentence timestamps)
+  if (score.tempo && score.sections.length >= 4) {
+    const beatSec = 60 / score.tempo.bpm;
+    const secAt = new Map(score.sections.map((s) => [s.id, s.at]));
+    const chordSecIds = new Set<string>();
+    for (const t of score.tracks) {
+      for (const c of t.chords) {
+        if (Array.isArray(c.in)) {
+          for (const id of c.in) chordSecIds.add(id);
+        }
+      }
+    }
+    if (chordSecIds.size >= 4) {
+      let offBeat = 0;
+      for (const id of chordSecIds) {
+        const at = secAt.get(id);
+        if (at === undefined || at <= 0.01) continue;
+        const beats = at / beatSec;
+        const dist = Math.min(beats % 1, 1 - (beats % 1));
+        if (dist > 0.15) offBeat++;
+      }
+      if (offBeat >= 3 && offBeat / chordSecIds.size >= 0.4) {
+        notes.push(
+          `off-grid-chords: ${offBeat}/${chordSecIds.size} chord section changes land off the beat (often caused by binding chords to voiceover sentence timestamps). Keep chord progressions on an independent bar grid across macro acts instead of changing chords per spoken line`,
+        );
+      }
+    }
+  }
+
+  // Missing melodic motif check on multi-track scores >= 20s
+  if (r.report.contentDuration >= 20) {
+    let pitchedMusicalTracks = 0;
+    let hasMelodyTrack = false;
+    compiled.tracks.forEach((t, ti) => {
+      const info = t.instrument ? INSTRUMENTS[t.instrument] : undefined;
+      if (!info || info.kind === 'drums' || info.sampled?.hits || info.unpitched) return;
+      if (t.notes.length === 0) return;
+      pitchedMusicalTracks++;
+      const med = trackMedians[ti];
+      const isBassOnly = info.roles?.length === 1 && info.roles[0] === 'bass';
+      if (isBassOnly || (med !== undefined && med < 52)) return;
+      const explicitMelodyNotes = t.notes.filter((x) => x.source === 'note' || x.source === 'pattern').length;
+      if (explicitMelodyNotes >= 6) hasMelodyTrack = true;
+    });
+    if (pitchedMusicalTracks >= 2 && !hasMelodyTrack) {
+      notes.push(
+        'no-melody: upper pitched tracks rely only on chords/arpeggios or sparse hits with no melodic motif. Add a lead melody track (notes or a follow pattern with rests and ties) so the piece feels composed rather than an accompaniment bed',
+      );
+    }
+  }
+
   return {
     duration: r.report.duration,
     loudnessLufs: r.report.loudnessDb,

@@ -9,7 +9,7 @@ import { compile, type CompiledNote, type CompiledScore, type CompiledTrack, typ
 import { dbToGain, gainToDb, OnePole, rng, Svf } from './dsp.js';
 import { hall, limit, reverb } from './effects.js';
 import { INSTRUMENTS, type InstrumentInfo } from './instruments.js';
-import { LITE_STRIP_DEFAULTS, isDrumKitVoice, rustCore, rustLiteInstrument } from './rust-core.js';
+import { LITE_STRIP_DEFAULTS, isDrumKitVoice, rustCore, rustLiteInstrument, rustStudioInstrument } from './rust-core.js';
 import type { Score, Track } from './schema.js';
 import { renderSfx } from './sfx.js';
 import { getVoiceEngine } from './voices.js';
@@ -100,8 +100,10 @@ export function liteInstrument(track: Track, notes: readonly CompiledNote[] = []
   const plugin = track.instrument ? getVoiceEngine(track.instrument, track, notes) : undefined;
   if (plugin) return plugin;
   if (info.kind === 'sampled') {
+    const studio = rustStudioInstrument(track);
+    if (studio) return studio;
     throw new Error(
-      `track ${track.id}: "${track.instrument}" is a Studio instrument and requires visualtonestudio (Lite includes 47 built-in voices: 22 synths, 3 drum kits, and 22 procedural/nature/FX)`,
+      `track ${track.id}: "${track.instrument}" requires the native Rust binary + studio.vtpak (or visualtonestudio); WASM fallback supports the 47 Lite voices only`,
     );
   }
   const inst = rustLiteInstrument(track, notes);

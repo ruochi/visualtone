@@ -1,6 +1,6 @@
 # Writing a visualtone score
 
-You are writing a JSON score that `visualtone` (47 built-in Lite voices: synths, drums, liquid/glass, nature & FX) or `visualtonestudio` (all 104 voices) renders offline into a mastered WAV file.
+You are writing a JSON score that `visualtone` renders offline into a mastered WAV file across **all 104 built-in voices** (47 Lite synths/drums/liquid/nature/FX + 57 precompiled native Rust Studio orchestral/acoustic/world voices).
 
 **Do not browse all 104 voices at once, and do not invent mix knobs.** Every voice — whether musical instrument, liquid synth, nature ambience, or transition SFX — lives flat under `instrument` with pre-calibrated gain, pan, space, and EQ. Follow this 4-step loop:
 
@@ -99,5 +99,11 @@ All voices live flat under `instrument` and belong to **one of 8 mutually-exclus
 ## 6. Three rules that make AI music sound human
 
 1. **Spread registers vertically**: Bass in `E1–C3`, chords in `G3–G4`, arpeggios/melodies in `G4–C6`. Never stack 4 tracks in `C3–C5`.
-2. **Build an arc across sections**: Start with 2–3 tracks (`intro`), add drums & bass (`verse`/`groove`), bring in the widest synth/brass/choir only at the `climax`, and strip back for the `outro`.
-3. **Leave air in melodies**: Real melodies breathe. Put rests (`.`) and held ties (`-`) at phrase ends instead of nonstop 8th notes.
+2. **Build an arc across sections**: Start with 2–3 tracks (`intro`), add drums & bass (`verse`/`groove`), bring in the widest synth/brass/choir only at the `climax`, and strip back for the `outro`. Aim for `10–14 dB` loudness range on long pieces.
+3. **Write a theme motif & leave air**: Never ship a long track made solely of `chords` pads and automatic arpeggios. Include at least one recurring 4–8 note melodic motif (with rests `.` and ties `-`) that evolves across acts.
+
+## 7. Scoring narrated videos (voiceover timelines) & Studio vs Lite
+
+- **Speech sections are NOT musical bars**: When a video engine (such as Motion Flex Layer) imports TTS/voiceover sentence timestamps as `sections`, those timestamps rarely fall on musical beats. **Never change `chords` on every spoken sentence** — it tears harmony away from the drum/bass beat grid. Keep chord progressions and looping patterns on an independent bar grid across macro acts (`per: "1bar"` or `"2bars"`), and use sentence timestamps only for macro act boundaries and sparse dramatic/foley hits.
+- **Use built-in acoustic & world voices directly**: On native Node (macOS/Linux), `visualtone` ships the precompiled Rust core + `studio.vtpak` covering **all 104 voices** out of the box (including `guzheng`, `pan-flute`, `pipe-organ`, `violins`, `cellos`, `horns`, `timpani`, and `choir`). Never hand-code simplified additive synths via `registerVoice()` to replace built-in instruments — call them directly by name! (Only the pure WASM fallback is limited to the 47 Lite voices.)
+

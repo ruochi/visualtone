@@ -66,6 +66,7 @@ export {
   renderRustElectronicNote,
   rustCore,
   rustLiteInstrument,
+  rustStudioInstrument,
   type ElectronicVoice,
   type NativeCore,
   type TrackStripParams,

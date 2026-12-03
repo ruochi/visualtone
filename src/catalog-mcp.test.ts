@@ -21,6 +21,7 @@ import {
   parseScore,
   registerVoice,
   render,
+  rustCore,
 } from './index.js';
 
 const corr = (l: Float32Array, r: Float32Array) => {
@@ -96,7 +97,12 @@ test('orchestral & Studio tracks validate cleanly in schema, and require visualt
   const c = compile(score);
   const vln = c.tracks[0].notes.slice().sort((x, y) => x.at - y.at || x.midi - y.midi);
   assert.deepEqual(vln.map((n) => n.articulation), ['staccato', 'tremolo', 'staccato', 'pizzicato']);
-  assert.throws(() => render(score), /requires visualtonestudio/);
+  if (rustCore.studioLoaded) {
+    const r = render(score);
+    assert.ok(r.left.every(Number.isFinite) && r.left.some((v) => Math.abs(v) > 0.01), 'native Rust core renders all orchestral & Studio tracks');
+  } else {
+    assert.throws(() => render(score), /requires the native Rust binary/);
+  }
 
   const one = (track: object) => () => parseScore({ ...base, tracks: [{ id: 't', notes: [{ at: 0, pitch: 'A4' }], ...track }] });
   assert.throws(one({ instrument: 'violins', articulation: 'pizz' }), /did you mean "pizzicato"/);
@@ -253,6 +259,44 @@ test('zero-knob AI composition helpers: palettes, fingerpick, offbeat, grooves, 
   const crowdedRender = render(crowdedScore, { envelopes: true });
   const analysis = analyze(crowdedScore, crowdedRender);
   assert.ok(analysis.notes.some((n) => n.includes('mid-crowding')), `expected mid-crowding hint, got: ${analysis.notes.join('; ')}`);
+
+  // Verify off-grid-chords + no-melody coaching triggers on speech-synced chord-only beds
+  const speechSyncedScore = parseScore({
+    tempo: { bpm: 84 },
+    key: 'D major',
+    sections: [
+      { id: 's1', at: 0 },
+      { id: 's2', at: 5.31 },
+      { id: 's3', at: 10.94 },
+      { id: 's4', at: 16.42 },
+      { id: 's5', at: 21.87 },
+    ],
+    duration: 24,
+    tracks: [
+      {
+        id: 'pad',
+        instrument: 'pad',
+        chords: [
+          { in: ['s1'], progression: 'Bm', style: 'pad', register: 'D3' },
+          { in: ['s2'], progression: 'Gmaj7', style: 'pad', register: 'D3' },
+          { in: ['s3'], progression: 'Dadd9', style: 'pad', register: 'D3' },
+          { in: ['s4'], progression: 'A', style: 'pad', register: 'D3' },
+          { in: ['s5'], progression: 'Bm7', style: 'pad', register: 'D3' },
+        ],
+      },
+      {
+        id: 'arp',
+        instrument: 'felt-piano',
+        chords: [
+          { in: ['s1', 's2', 's3', 's4', 's5'], progression: 'Bm Gmaj7 Dadd9 A', per: '1bar', style: 'arp-up', register: 'D5' },
+        ],
+      },
+    ],
+  });
+  const speechRender = render(speechSyncedScore, { envelopes: true });
+  const speechAnalysis = analyze(speechSyncedScore, speechRender);
+  assert.ok(speechAnalysis.notes.some((n) => n.includes('off-grid-chords')), `expected off-grid-chords hint, got: ${speechAnalysis.notes.join('; ')}`);
+  assert.ok(speechAnalysis.notes.some((n) => n.includes('no-melody')), `expected no-melody hint, got: ${speechAnalysis.notes.join('; ')}`);
 });
 
 test('MCP server: initialize, list 5 tools, palette, filtered instruments, validate, error path', async () => {
