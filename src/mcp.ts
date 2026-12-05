@@ -1,8 +1,8 @@
 /**
  * Model Context Protocol server on stdio, no SDK: newline-delimited JSON-RPC 2.0.
  *
- * Designed for zero-bloat AI composition across 82 instruments:
- *   1. `palette` narrows 82 instruments down to a curated 5-track band cast + starter score.
+ * Designed for zero-bloat AI composition across 118 built-in voices (61 Lite + 57 Studio):
+ *   1. `palette` narrows 118 voices down to a curated 5-track band cast + starter score.
  *   2. `instruments` supports optional `tier`, `role`, `genre`, `group` filters to swap one slot cleanly.
  *   3. `validate` checks musical & schema rules without rendering.
  *   4. `render` synthesizes offline WAV audio and returns prescriptive mix/masking coaching.
@@ -49,7 +49,7 @@ function makeTools(defaultTier: 'lite' | 'studio') {
         properties: {
           genre: { description: 'Genre, mood, or palette id (e.g. "lofi", "folk", "cyberpunk", "jazz", "video", "epic"). Omit to list all.', type: 'string' },
           tier: {
-            description: `"lite" (25 built-in voices, zero dependencies) or "studio" (all 82 instruments). Default: "${defaultTier}".`,
+            description: `"lite" (61 Lite voices) or "studio" (all 118 Lite + Studio voices). Default: "${defaultTier}".`,
             type: 'string',
             enum: ['lite', 'studio'],
           },
@@ -59,13 +59,13 @@ function makeTools(defaultTier: 'lite' | 'studio') {
     {
       name: 'instruments',
       description:
-        'Search the flat unified voice catalog (104 voices: musical instruments, liquid/glass melodic synths, nature ambience, and UI/transition FX). Filter by free-text query, mutually-exclusive family (keys/strings/plucked/winds/brass/mallets/drums/fx), role, genre, or tier.',
+        'Search the flat unified voice catalog (118 voices: 61 Lite synths/drums/liquid/nature/SFX + 57 Studio orchestral/acoustic/world). Filter by free-text query, family (keys/strings/plucked/winds/brass/mallets/drums/fx), role, genre, or tier.',
       inputSchema: {
         type: 'object',
         properties: {
-          query: { description: 'Free-text search across name, description, family, tags, and genres (e.g. "water", "rain", "ringtone", "whoosh", "piano").', type: 'string' },
+          query: { description: 'Free-text search across name, description, family, tags, and genres (e.g. "water", "rain", "whoosh", "swipe", "piano").', type: 'string' },
           family: { description: 'Mutually-exclusive voice family: "keys", "strings", "plucked", "winds", "brass", "mallets", "drums", or "fx".', type: 'string' },
-          tier: { description: 'Filter by "lite" (47 built-in voices) or "studio" (57 sampled orchestral/acoustic voices).', type: 'string', enum: ['lite', 'studio'] },
+          tier: { description: 'Filter by "lite" (61 voices) or "studio" (57 orchestral/acoustic/world voices).', type: 'string', enum: ['lite', 'studio'] },
           role: { description: 'Filter by arrangement role: "rhythm", "bass", "harmony", "lead", or "texture".', type: 'string' },
           genre: { description: 'Filter by genre/mood tag (e.g. "lofi", "folk", "jazz", "ambient", "ringtone", "sfx", "nature", "cinematic").', type: 'string' },
           group: { description: 'Legacy alias for family/sub-group filtering.', type: 'string' },
@@ -80,9 +80,7 @@ function makeTools(defaultTier: 'lite' | 'studio') {
     {
       name: 'render',
       description:
-        defaultTier === 'studio'
-          ? 'Render any score across all 82 Lite + Studio instruments offline to a WAV file. Returns the output path and prescriptive mix/masking analysis.'
-          : 'Render a Lite electronic, acoustic-band, drum, clip, or SFX score offline to a WAV file via the prebuilt Rust core. Returns the output path and prescriptive mix/masking analysis.',
+        'Render any score across all 118 built-in Lite + Studio voices offline to a WAV file. Returns the output path and prescriptive mix/masking analysis.',
       inputSchema: {
         type: 'object',
         properties: { ...scoreArg, out: { description: 'Output .wav path. Default: next to the score file, or ./visualtone-out.wav', type: 'string' } },
@@ -192,9 +190,7 @@ export async function serveMcp(options: McpServerOptions = {}): Promise<void> {
             capabilities: { tools: {} },
             serverInfo: { name: serverName, version },
             instructions:
-              defaultTier === 'studio'
-                ? '1) Call "guide" once. 2) Call "palette" with a genre/mood to get a pre-balanced 5-track cast & starter score. 3) Customize chords/follow/melody, call "render", read the mix analysis, and revise. Studio renders all 82 instruments offline.'
-                : '1) Call "guide" once. 2) Call "palette" with a genre/mood (tier "lite") to get a pre-balanced 5-track cast & starter score. 3) Customize chords/follow/melody, call "render", read the mix analysis, and revise. Lite renders 25 built-in electronic/acoustic/drum instruments & SFX offline.',
+              '1) Call "guide" once (choose Sound-Design-First for narrated videos, or the 4-step palette loop for full tracks). 2) Use "palette" or "instruments" to pick voices. 3) Call "render", read the mix analysis, and revise once. All 118 Lite + Studio voices render offline natively.',
           });
           return;
         case 'ping':

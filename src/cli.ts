@@ -11,14 +11,12 @@ import { parseScore, type Score } from './schema.js';
 import { encodeWav } from './wav.js';
 
 const USAGE = `usage:
-  visualtone render <score.json> [out.wav]   render electronic, acoustic-band, drum, clip, and SFX scores via built-in Rust core
+  visualtone render <score.json> [out.wav]   render any score across all 118 built-in Lite + Studio voices
   visualtone validate <score.json>           check the score without rendering
   visualtone palette [genre] [--studio]      get a curated 5-track ensemble cast & starter score (omit genre to list all)
   visualtone instruments [--lite|--studio] [--role <role>] [--genre <genre>] [--json]
   visualtone guide                           the score-writing guide for AI models
-  visualtone mcp                             MCP server on stdio (tools for AI clients)
-
-(Studio orchestral/solo/world instruments require visualtonestudio / vtstudio.)`;
+  visualtone mcp                             MCP server on stdio (renders all 118 voices offline)`;
 
 const rawArgs = process.argv.slice(2);
 const cmd = rawArgs[0];

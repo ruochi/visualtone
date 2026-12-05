@@ -1,39 +1,54 @@
-# visualtone (Lite v0.7)
+# visualtone
 
-Render electronic music, indie/acoustic bands, studio & hand-percussion drums, voiceover mixes, and sound effects offline from a JSON score. Open-source TypeScript SDK/CLI/MCP paired with a prebuilt Rust synthesis core (`native/`), zero external sample downloads, Node 22.
+Offline music, sound-design, and voiceover audio rendering from a zero-bloat JSON score. Open-source TypeScript SDK/CLI/MCP paired with a prebuilt Rust synthesis core + `studio.vtpak` (`native/`), **118 built-in voices**, zero sample downloads, Node 22+.
 
-One unified, zero-bloat score format spans two tiers (**82 total instruments**):
+## Best Way to Use visualtone
 
-- **Built-in Lite Core (`25` instruments + `14` procedural `sfx`)**:
-  - **3 12-Piece Drum & Percussion Kits**: `drums` (electronic/808), `acoustic-drums` (studio wood kit), `hand-perc` (cajon/conga/bongo/shaker/tambourine).
-  - **22 Pitched Voices**: `bass`, `sub`, `synth-bass`, `upright-bass`, `reese-bass`, `acid-bass`, `piano`, `felt-piano`, `epiano`, `fm-epiano`, `clavinet`, `organ`, `pad`, `sweep-pad`, `strings`, `supersaw`, `acoustic-guitar`, `pluck`, `arp-pluck`, `lead`, `bell`, `marimba`.
-  - Powered by the prebuilt Rust closed-loop harmonic/modal/OLA synthesis core (`.node` + universal `.wasm` fallback) — instant, offline, stereo, with zero sample downloads.
-- **Studio Full Engine (`visualtonestudio`, +`57` instruments = `82` total)**:
-  - Adds classical symphonic sections & soloists (`violins`, `cellos`, `horns`, `flutes`, `timpani`, `harp`, `celesta`, `choir`, …), solo jazz/film winds & brass (`tenor-sax`, `alto-sax`, `soprano-sax`, `muted-trumpet`, `trombone`, `bassoon`, `english-horn`, `bass-clarinet`, `harmonica`, `accordion`), guitars & historic keys (`nylon-guitar`, `overdrive-guitar`, `jazz-guitar`, `upright-piano`, `harpsichord`, `pipe-organ`, `folk-harp`, `dulcimer`, `bowed-psaltery`), and East-Asian/world colors (`guzheng`, `kalimba`, `balafon`, `ocarina`, `recorder`, `pan-flute`, `tubular-glock`).
+Pick the workflow that matches your project:
 
-## Designed for AI Models (Zero Parameter Bloat)
+1. **Narrated Videos & Motion Graphics (Sound-Design-First — Recommended)**
+   Keep the music minimal (**1–2 warm bed tracks** like `felt-piano`, `pad`, or `liquid-glass`), put narration on a `"role": "voice"` track (`duck: "auto"` scoops room automatically), and punctuate visual transitions and UI moments with semantic spectral SFX (`whoosh-air`, `swipe`, `swoosh`, `plop`, `toggle`, `confirm`, `glass-ding`, `data-reveal`, `cymbal-swell`, `gliss-guzheng`, `bell-tree`, `thud-soft`).
+2. **Full Musical Tracks (4-Step AI Loop)**
+   1. `palette` — pick a genre cast + starter score (`lofi-chill`, `indie-folk`, `cyberpunk-drive`, `funk-groove`, `synth-pop`, `tech-product`, `aqua-ringtone`, `jazz-noir`, `bossa-lounge`, `rock-anthem`, `east-asian-cinema`, `cinematic-epic`, `acid-techno`).
+   2. `chords` + `follow` — write harmony once on one track and lock bass/melody with chord degrees (`1 3 5 7`).
+   3. `render` — render offline WAV and read the automatic mix/masking report.
+   4. Revise once if `!` issues or `~` hints appear.
 
-Adding more instruments never adds synthesizer knobs to the score. Every instrument is pre-calibrated with default loudness, stage pan, reverb space, low-cut EQ, vocal dip, and register. AI clients follow a 4-step workflow:
+## Quick Start (CLI & MCP)
 
 ```bash
-npx visualtone guide                        # read the concise 4-step AI composition workflow
-npx visualtone palette lofi-chill           # get a curated 5-track band cast & starter JSON score
-npx visualtone instruments --role lead      # filter instruments by role, genre, group, or tier
+npx visualtone guide                             # read the concise AI score-writing guide
+npx visualtone palette lofi-chill                # curated 5-track cast & starter JSON
+npx visualtone instruments --family fx           # browse 34 nature, transition & UI SFX
+npx visualtone instruments --role lead --genre jazz
 npx visualtone validate score.json
-npx visualtone render score.json out.wav    # render WAV + print mix & mid-crowding coaching
+npx visualtone render score.json out.wav         # render WAV + print mix coaching
 ```
 
-Expose all 5 tools (`guide`, `palette`, `instruments`, `validate`, `render`) over stdio MCP:
+Connect all 5 tools (`guide`, `palette`, `instruments`, `validate`, `render`) over stdio MCP — one server covers all 118 voices natively on Node:
 
 ```bash
 claude mcp add visualtone -- npx visualtone mcp
-# Or with visualtonestudio installed (renders all 82 instruments offline):
-claude mcp add visualtonestudio -- npx vtstudio mcp
 ```
 
-See [GUIDE.md](GUIDE.md) for the complete AI score-writing guide.
+See [GUIDE.md](GUIDE.md) for the complete AI score-writing reference.
 
-## Score Example
+## 118 Built-in Voices (61 Lite + 57 Studio)
+
+Every voice lives flat under `instrument` with pre-calibrated loudness, pan, space, and EQ across 8 families (`keys`, `strings`, `plucked`, `winds`, `brass`, `mallets`, `drums`, `fx`):
+
+- **Lite Core (`61` voices, native `.node` + universal `.wasm` fallback)**:
+  - **3 12-Piece Drum Kits**: `drums` (808/electronic), `acoustic-drums` (studio kit), `hand-perc` (cajon/conga/bongo/shaker).
+  - **24 Pitched Synths & Acoustic Voices**: `bass`, `sub`, `synth-bass`, `upright-bass`, `reese-bass`, `acid-bass`, `piano`, `felt-piano`, `epiano`, `fm-epiano`, `clavinet`, `organ`, `pad`, `sweep-pad`, `strings`, `supersaw`, `acoustic-guitar`, `pluck`, `arp-pluck`, `lead`, `bell`, `marimba`, `water-drop`, `liquid-glass`.
+  - **34 Nature & CC0 Spectral FX (`family: "fx"`, no `pitch` needed)**:
+    - *Nature (6)*: `droplet`, `bubble`, `ripple`, `stream`, `rain`, `wind`
+    - *Transitions & Sweeps (10)*: `whoosh`, `whoosh-air`, `whoosh-fast`, `swipe`, `swoosh`, `riser`, `downlifter`, `swell`, `cymbal-swell`, `gliss-guzheng`
+    - *Hits & Impacts (4)*: `impact`, `boom`, `hit`, `thud-soft`
+    - *UI, Clicks & Sparkles (14)*: `pop`, `plop`, `drop-ui`, `click`, `tick`, `toggle`, `confirm`, `type`, `glitch`, `shimmer`, `chime`, `bell-tree`, `glass-ding`, `data-reveal`
+- **Studio Core (`+57` voices, bundled in native Rust `studio.vtpak`, zero downloads)**:
+  - Symphonic sections & soloists (`violins`, `cellos`, `horns`, `flutes`, `timpani`, `harp`, `celesta`, `choir`, …), jazz/film winds & brass (`tenor-sax`, `muted-trumpet`, `trombone`, `harmonica`, `accordion`, …), acoustic guitars & historic keys (`nylon-guitar`, `jazz-guitar`, `grand-piano`, `harpsichord`, `pipe-organ`, …), and world instruments (`guzheng`, `kalimba`, `balafon`, `ocarina`, `recorder`, `pan-flute`).
+
+## Minimal Score Example
 
 ```json
 {
@@ -45,12 +60,17 @@ See [GUIDE.md](GUIDE.md) for the complete AI score-writing guide.
   ],
   "tracks": [
     {
-      "id": "gtr",
-      "instrument": "acoustic-guitar",
+      "id": "keys",
+      "instrument": "felt-piano",
       "chords": [
-        { "in": ["intro"], "progression": "Fmaj7 Dm7 Gm9 C9", "per": "1bar", "style": "fingerpick", "register": "C4" },
-        { "in": ["groove"], "progression": "Fmaj7 Dm7 Gm9 C9", "per": "1bar", "style": "strum", "register": "C4", "voicing": "open" }
+        { "in": ["intro", "groove"], "progression": "Fmaj7 Dm7 Gm9 C9", "per": "1bar", "style": "pad", "register": "C4" }
       ]
+    },
+    {
+      "id": "bass",
+      "instrument": "upright-bass",
+      "follow": "keys",
+      "patterns": [{ "in": ["groove"], "grid": "1/8", "notes": "1 - . 5 1 - . 7" }]
     },
     {
       "id": "drums",
@@ -58,44 +78,32 @@ See [GUIDE.md](GUIDE.md) for the complete AI score-writing guide.
       "patterns": [{ "in": ["groove"], "groove": "lofi-lazy" }]
     },
     {
-      "id": "bass",
-      "instrument": "upright-bass",
-      "follow": "gtr",
-      "patterns": [{ "in": ["groove"], "grid": "1/8", "notes": "1 - . 5 1 - . 7" }]
-    },
-    {
-      "id": "keys",
-      "instrument": "felt-piano",
-      "follow": "gtr",
-      "patterns": [{ "in": ["groove"], "grid": "1/8", "notes": "5 - 3 1 . 2 3 -" }]
+      "id": "fx",
+      "instrument": "whoosh-air",
+      "notes": [{ "at": "5:1", "velocity": 0.75 }]
     }
   ]
 }
 ```
-
-### Chord Playing Styles & Drum Grooves
-
-- **`chords[].style`**: `pad`, `block`, `stab`, `strum` (human pick/harp roll), `fingerpick` (broken-chord Travis fingerpicking), `offbeat` (`&`-of-the-beat skank/bossa comping), `arp-up`, `arp-down`, `arp-updown`.
-- **`patterns[].groove`**: `four-on-the-floor`, `boom-bap`, `lofi-lazy`, `funk-pocket`, `indie-pop`, `rock-backbeat`, `bossa-nova`, `trap-halftime`, `breakbeat`, `waltz-brush` — interchangeable across `drums`, `acoustic-drums`, and `hand-perc`.
 
 ## Programmatic API
 
 ```ts
 import { findPalettes, parseScore, render, renderToWav } from 'visualtone';
 
-const [lofi] = findPalettes({ genre: 'lofi-chill', tier: 'lite' });
+const [lofi] = findPalettes({ genre: 'lofi-chill' });
 const wavBuffer = renderToWav(lofi.starter);
 const { left, right, report, envelopes } = render(parseScore(lofi.starter), { envelopes: true });
 ```
 
-## Checks
+## Tests
 
 ```bash
-npm test                  # native .node test suite
-VT_FORCE_WASM=1 npm test  # universal .wasm fallback test suite
+npm test                  # native .node test suite (all 118 voices)
+VT_FORCE_WASM=1 npm test  # universal .wasm fallback test suite (61 Lite voices)
 ```
 
 ## License
 
-- **TypeScript SDK, JSON Score Schema, Palettes, Grooves, Mixer, CLI & MCP Server (`src/`, `examples/`, `GUIDE.md`)**: Open-source under the [MIT License](LICENSE).
-- **Prebuilt Rust Synthesis Binary (`native/`)**: Freeware binary redistribution — free to use, bundle, and run alongside `visualtone` in personal and commercial projects; synthesis engine source code and Studio acoustic models remain part of `visualtonestudio`.
+- **TypeScript SDK, JSON Score Schema, Palettes, Grooves, Mixer, CLI & MCP Server (`src/`, `examples/`, `GUIDE.md`)**: [MIT License](LICENSE).
+- **Prebuilt Rust Synthesis Binary & `studio.vtpak` (`native/`)**: Freeware binary redistribution — free to use, bundle, and run alongside `visualtone` in personal and commercial projects.
