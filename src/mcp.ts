@@ -190,7 +190,7 @@ export async function serveMcp(options: McpServerOptions = {}): Promise<void> {
             capabilities: { tools: {} },
             serverInfo: { name: serverName, version },
             instructions:
-              '1) Call "guide" once (choose Sound-Design-First for narrated videos, or the 4-step palette loop for full tracks). 2) Use "palette" or "instruments" to pick voices. 3) Call "render", read the mix analysis, and revise once. All 118 Lite + Studio voices render offline natively.',
+              '1) Call "guide" once. 2) Write ONE unified score: pick an instrument + standard ABC melody (with "Chord" marks, video at/to seconds, and arrange style like "documentary"/"east-asian"/"cinematic") + flat fx tracks at visual timestamps. 3) Call "render", read the mix analysis, and revise once. All 118 Lite + Studio voices render offline natively.',
           });
           return;
         case 'ping':

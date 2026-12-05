@@ -7,6 +7,7 @@
  * what to write instead.
  */
 import { z, type ZodError } from 'zod';
+import { ARRANGE_STYLES } from './arrange.js';
 import { GROOVE_NAMES } from './grooves.js';
 import { DRUM_NAMES, INSTRUMENT_ALIASES, INSTRUMENT_NAMES, INSTRUMENTS } from './instruments.js';
 import { DYNAMICS } from './orchestra.js';
@@ -150,6 +151,11 @@ export const TrackSchema = z
     follow: z.string().min(1).optional(),
     articulation: ArticulationSchema.optional(),
     dynamics: z.union([LevelSchema, z.array(DynamicPointSchema).min(1)]).optional(),
+    at: TimeSchema.optional(),
+    to: TimeSchema.optional(),
+    abc: z.string().min(1).optional(),
+    arrange: z.enum(ARRANGE_STYLES).optional(),
+    humanize: z.union([z.boolean(), z.number().min(0).max(1)]).optional(),
     notes: z.array(NoteSchema).default([]),
     patterns: z.array(PatternSchema).default([]),
     chords: z.array(ChordSchema).default([]),
@@ -212,8 +218,9 @@ const FIELD_ALIASES: Record<string, Record<string, string>> = {
   tempo: { rate: 'bpm', time: 'meter', signature: 'meter' },
   sections: { name: 'id', t: 'at', time: 'at', start: 'at' },
   tracks: {
-    name: 'id', t: 'at', hue: 'brightness', lightness: 'brightness', reverb: 'space', delay: 'space',
-    volume: 'gain', level: 'gain', track: 'id', dynamic: 'dynamics', expression: 'dynamics', technique: 'articulation', style: 'articulation',
+    name: 'id', t: 'at', start: 'at', from: 'at', end: 'to', melody: 'abc', score: 'abc', mood: 'arrange',
+    hue: 'brightness', lightness: 'brightness', reverb: 'space', delay: 'space',
+    volume: 'gain', level: 'gain', track: 'id', dynamic: 'dynamics', expression: 'dynamics', technique: 'articulation', style: 'arrange',
   },
   notes: {
     t: 'at', time: 'at', start: 'at', len: 'duration', length: 'duration', size: 'velocity', vel: 'velocity', note: 'pitch',
@@ -233,7 +240,7 @@ const FIELDS: Record<string, readonly string[]> = {
   score: ['version', 'seed', 'sampleRate', 'duration', 'tempo', 'key', 'sections', 'dynamics', 'tracks', 'mix'],
   tempo: ['bpm', 'meter', 'swing'],
   sections: ['id', 'at'],
-  tracks: ['id', 'role', 'instrument', 'gain', 'pan', 'brightness', 'space', 'duck', 'follow', 'articulation', 'dynamics', 'notes', 'patterns', 'chords', 'sfx', 'clips'],
+  tracks: ['id', 'role', 'instrument', 'gain', 'pan', 'brightness', 'space', 'duck', 'follow', 'articulation', 'dynamics', 'at', 'to', 'abc', 'arrange', 'humanize', 'notes', 'patterns', 'chords', 'sfx', 'clips'],
   notes: ['at', 'pitch', 'duration', 'velocity', 'articulation'],
   patterns: ['in', 'grid', 'groove', 'steps', 'notes', 'articulation'],
   chords: ['in', 'progression', 'per', 'style', 'rhythm', 'register', 'voicing', 'articulation'],
@@ -341,7 +348,7 @@ function checkNames(score: Score): void {
       const hint = suggest(t.duck.by, [...ids]);
       throw new Error(`track ${t.id}: duck.by "${t.duck.by}" is not a track${hint ? `; did you mean "${hint}"?` : ''}`);
     }
-    const needsInstrument = t.notes.length + t.patterns.length + t.chords.length > 0;
+    const needsInstrument = t.notes.length + t.patterns.length + t.chords.length > 0 || t.abc !== undefined;
     if (needsInstrument && !t.instrument) throw new Error(`track ${t.id}: needs an instrument (${INSTRUMENT_NAMES.join(', ')})`);
     if (t.instrument && !Object.hasOwn(INSTRUMENTS, t.instrument)) {
       const hint = suggest(t.instrument, INSTRUMENT_NAMES, INSTRUMENT_ALIASES);

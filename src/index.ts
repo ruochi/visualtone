@@ -1,5 +1,7 @@
 export * from './schema.js';
 export * from './dsp.js';
+export { parseAbc, type AbcChord, type AbcNote, type ParsedAbc } from './abc.js';
+export { ARRANGE_STYLES, humanizeNotes, type ArrangeStyle, type HumanizeOptions } from './arrange.js';
 export {
   compile,
   levelAt,

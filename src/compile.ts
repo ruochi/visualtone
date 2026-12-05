@@ -3,6 +3,8 @@
  * Patterns restart at each section and stop at the section end. Chord
  * degrees follow the chord that is sounding on the followed track.
  */
+import { parseAbc } from './abc.js';
+import { compileAbcTrack, humanizeNotes } from './arrange.js';
 import { rng } from './dsp.js';
 import { GROOVES } from './grooves.js';
 import { DRUM_MIDI, DRUM_NAMES, type DrumName, drumFromMidi, INSTRUMENTS } from './instruments.js';
@@ -377,6 +379,18 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       const cycle = cycleOfChords(track, chord);
       for (const region of previewRegions(chord.in, cycle, label('chords'))) contentEnd = Math.max(contentEnd, region.end);
     }
+    if (track.abc) {
+      const start = track.at !== undefined ? resolveTime(track.at, label('at')) : 0;
+      if (track.to !== undefined) {
+        const end = resolveTime(track.to, label('to'));
+        if (end <= start) throw new Error(label(`to (${end.toFixed(2)}s) must be after at (${start.toFixed(2)}s)`));
+        contentEnd = Math.max(contentEnd, end);
+      } else {
+        const parsed = parseAbc(track.abc, { key: score.key, meter: score.tempo?.meter ?? '4/4' });
+        const bpm = parsed.bpm ?? tempo?.bpm ?? 88;
+        contentEnd = Math.max(contentEnd, start + parsed.totalBeats * (60 / bpm));
+      }
+    }
   }
   if (!(contentEnd > 0)) contentEnd = 0.05;
   if (score.duration !== undefined) {
@@ -530,8 +544,16 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
 
   for (const track of score.tracks) {
     const info = track.instrument ? INSTRUMENTS[track.instrument] : undefined;
-    const notes: CompiledNote[] = [];
+    let notes: CompiledNote[] = [];
     const sfx: CompiledSfx[] = [];
+    let companionTracks: CompiledTrack[] = [];
+    if (track.abc) {
+      const startSec = track.at !== undefined ? resolveTime(track.at, where(track, 'at')) : 0;
+      const endSec = track.to !== undefined ? resolveTime(track.to, where(track, 'to')) : undefined;
+      const expanded = compileAbcTrack({ track, score, tempo, key, startSec, endSec, contentEnd, hasVoice });
+      notes.push(...expanded.notes);
+      companionTracks = expanded.companionTracks;
+    }
     const fallback = info?.unpitched
       ? (SFX_DURATION[track.instrument as SfxName] ?? 0.5)
       : (tempo ? durationSeconds('1/4', tempo, 'duration') : 0.25);
@@ -774,6 +796,12 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       for (const n of notes) n.articulation ??= track.articulation ?? info.sampled.defaultArticulation;
     }
 
+    // Optional humanize for non-ABC tracks when explicitly requested
+    if (!track.abc && track.humanize) {
+      const amt = typeof track.humanize === 'number' ? track.humanize : 0.65;
+      notes = humanizeNotes(notes, { seed: score.seed, trackId: track.id, instrument: track.instrument, amount: amt });
+    }
+
     // Dynamics: the curve sets the level at each onset. A note's own velocity
     // moves it from there (0.8, the default, means "as marked").
     let dynamics: LevelPoint[] = [];
@@ -898,6 +926,7 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
       sfx,
       clips,
     });
+    for (const comp of companionTracks) compiledTracks.push(comp);
   }
 
   const hits = compiledTracks.flatMap((t) => t.sfx.map((e) => ({ ...e, track: t.id })));
