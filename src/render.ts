@@ -326,7 +326,9 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
   const { buffers: clipBuffers, lengths } = loadScoreClips(score, opts);
   const compiled: CompiledScore = compile(score, { clipLengths: lengths });
   const sr = compiled.sampleRate;
+  const ACOUSTIC_LITE = new Set(['piano', 'felt-piano', 'epiano', 'organ', 'acoustic-guitar', 'upright-bass', 'marimba', 'bell']);
   const orchestral = compiled.tracks.some((t) => t.instrument && INSTRUMENTS[t.instrument]?.kind === 'sampled' && t.notes.length);
+  const acousticLite = !orchestral && compiled.tracks.some((t) => t.instrument && ACOUSTIC_LITE.has(t.instrument) && t.notes.length > 0);
   const electronicPlayed = compiled.tracks.some(
     (t) => t.instrument !== undefined && Object.hasOwn(LITE_STRIP_DEFAULTS, t.instrument) && t.notes.length > 0,
   );
@@ -472,14 +474,86 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
     }
   });
   if (compiled.tracks.some((t) => t.space > 0)) {
-    const [wl, wr] = orchestral ? hall(rvIn[0], rvIn[1], sr, { decay: 2.3, predelay: 0.024 }) : reverb(rvIn[0], rvIn[1], 0.55, 0.48, sr);
+    const [wl, wr] = orchestral ? hall(rvIn[0], rvIn[1], sr, { decay: 2.3, predelay: 0.024 }) : acousticLite ? hall(rvIn[0], rvIn[1], sr, { decay: 1.45, predelay: 0.016, damping: 8200 }) : reverb(rvIn[0], rvIn[1], 0.55, 0.48, sr);
     for (let i = 0; i < n; i++) {
       mix[0][i] += wl[i];
       mix[1][i] += wr[i];
     }
   }
-  if (useBuiltInMaster && electronicPlayed && !orchestral) {
-    rustCore.runElectronicMaster(mix[0], mix[1], sr);
+  if (useBuiltInMaster) {
+    if (orchestral) {
+      // Built-in acoustic master EQ: clear boxy low-mid mud, add natural presence & 8.5 kHz air sparkle
+      const peakCoeffs = (freq: number, q: number, gainDb: number): [number, number, number, number, number] => {
+        const a = 10 ** (gainDb / 40);
+        const w0 = (2 * Math.PI * freq) / sr;
+        const cw = Math.cos(w0);
+        const alpha = Math.sin(w0) / (2 * q);
+        const a0 = 1 + alpha / a;
+        return [(1 + alpha * a) / a0, (-2 * cw) / a0, (1 - alpha * a) / a0, (-2 * cw) / a0, (1 - alpha / a) / a0];
+      };
+      const shelfCoeffs = (freq: number, q: number, gainDb: number): [number, number, number, number, number] => {
+        const a = 10 ** (gainDb / 40);
+        const w0 = (2 * Math.PI * freq) / sr;
+        const cw = Math.cos(w0);
+        const alpha = Math.sin(w0) / (2 * q);
+        const twoSqrtAAlpha = 2 * Math.sqrt(a) * alpha;
+        const a0 = a + 1 - (a - 1) * cw + twoSqrtAAlpha;
+        return [
+          (a * (a + 1 + (a - 1) * cw + twoSqrtAAlpha)) / a0,
+          (-2 * a * (a - 1 + (a + 1) * cw)) / a0,
+          (a * (a + 1 + (a - 1) * cw - twoSqrtAAlpha)) / a0,
+          (2 * (a - 1 - (a + 1) * cw)) / a0,
+          (a + 1 - (a - 1) * cw - twoSqrtAAlpha) / a0,
+        ];
+      };
+      const cMud = peakCoeffs(320, 0.9, -1.2);
+      const cPres = peakCoeffs(2800, 0.8, 0.8);
+      const cAir = shelfCoeffs(8500, 0.7, 3.6);
+      for (let c = 0; c < 2; c++) {
+        const fMud = new Biquad(...cMud);
+        const fPres = new Biquad(...cPres);
+        const fAir = new Biquad(...cAir);
+        const x = mix[c];
+        for (let i = 0; i < n; i++) x[i] = fAir.process(fPres.process(fMud.process(x[i])));
+      }
+      // Subtle phase-locked 8-15.5kHz harmonic air exciter for Studio acoustic instruments
+      const aHp1 = Math.exp((-2 * Math.PI * 2400) / sr);
+      const aHp2 = Math.exp((-2 * Math.PI * 8200) / sr);
+      const aLp = 1 - Math.exp((-2 * Math.PI * 15500) / sr);
+      for (let c = 0; c < 2; c++) {
+        const x = mix[c];
+        let hp1x = 0, hp1y = 0, hp2x = 0, hp2y = 0, lpy = 0;
+        for (let i = 0; i < n; i++) {
+          const v = x[i];
+          const u = aHp1 * (hp1y + v - hp1x); hp1x = v; hp1y = u;
+          const u2 = u * u;
+          const dr = (u2 * 18.0 + u * u2 * 36.0) / (1 + 12.0 * Math.abs(u));
+          const h = aHp2 * (hp2y + dr - hp2x); hp2x = dr; hp2y = h;
+          lpy += aLp * (h - lpy);
+          x[i] = v + lpy * 0.85;
+        }
+      }
+    } else if (acousticLite) {
+      // Acoustic Lite keys/guitar/mallets: gentle air exciter + warm clarity (no harsh electronic clipping)
+      const aHp1 = Math.exp((-2 * Math.PI * 2400) / sr);
+      const aHp2 = Math.exp((-2 * Math.PI * 8200) / sr);
+      const aLp = 1 - Math.exp((-2 * Math.PI * 15500) / sr);
+      for (let c = 0; c < 2; c++) {
+        const x = mix[c];
+        let hp1x = 0, hp1y = 0, hp2x = 0, hp2y = 0, lpy = 0;
+        for (let i = 0; i < n; i++) {
+          const v = x[i];
+          const u = aHp1 * (hp1y + v - hp1x); hp1x = v; hp1y = u;
+          const u2 = u * u;
+          const dr = (u2 * 18.0 + u * u2 * 36.0) / (1 + 12.0 * Math.abs(u));
+          const h = aHp2 * (hp2y + dr - hp2x); hp2x = dr; hp2y = h;
+          lpy += aLp * (h - lpy);
+          x[i] = v + lpy * 1.65;
+        }
+      }
+    } else if (electronicPlayed) {
+      rustCore.runElectronicMaster(mix[0], mix[1], sr);
+    }
   }
   opts.processMaster?.(mix, sr);
 

@@ -120,10 +120,10 @@ test('a pattern that does not divide its section is reported', () => {
   assert.deepEqual(make('C4 . E4 . G4 . E4'), ['pattern-fit']);
 });
 
-test('catalog exposes 104 flat voices (47 Lite + 57 Studio) across 8 mutually-exclusive families and filters cleanly by query, family, tier, role, genre, and group', () => {
+test('catalog exposes 118 flat voices (61 Lite + 57 Studio) across 8 mutually-exclusive families and filters cleanly by query, family, tier, role, genre, and group', () => {
   const all = catalog();
-  assert.equal(all.length, 104);
-  assert.equal(catalog({ tier: 'lite' }).length, 47);
+  assert.equal(all.length, 118);
+  assert.equal(catalog({ tier: 'lite' }).length, 61);
   assert.equal(catalog({ tier: 'studio' }).length, 57);
 
   const familySet = new Set<string>(VOICE_FAMILIES);
@@ -136,7 +136,7 @@ test('catalog exposes 104 flat voices (47 Lite + 57 Studio) across 8 mutually-ex
   assert.ok(waterMatches.includes('water-drop') && waterMatches.includes('liquid-glass') && waterMatches.includes('ripple') && waterMatches.includes('stream'));
 
   const fxVoices = catalog({ family: 'fx' });
-  assert.equal(fxVoices.length, 20);
+  assert.equal(fxVoices.length, 34);
   assert.ok(fxVoices.every((v) => v.unpitched === true));
   assert.ok(fxVoices.some((v) => v.name === 'rain') && fxVoices.some((v) => v.name === 'whoosh'));
 

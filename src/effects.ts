@@ -131,7 +131,7 @@ export function hall(
 ): [Float32Array, Float32Array] {
   const decay = opts.decay ?? 2.4;
   const predelay = Math.round((opts.predelay ?? 0.022) * sampleRate);
-  const dampHz = opts.damping ?? 5500;
+  const dampHz = opts.damping ?? 8200;
   const earlyGain = opts.early ?? 0.5;
   const n = inL.length;
   const outL = new Float32Array(n);
