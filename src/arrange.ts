@@ -1,14 +1,18 @@
 /**
- * Musical humanization & restrained auto-arrangement for ABC / melody tracks.
+ * Musical humanization & Arranger v2 for ABC / melody tracks.
  *
- * Designed so an AI model only writes ONE clean ABC melody track (optionally
- * with inline "Bm" / "G" chord symbols) and chooses an `arrange` style:
- *   - `humanizeNotes()` removes robotic MIDI quantization via deterministic
- *     rubato micro-timing, phrase velocity breathing, chord rolling, and gentle
- *     legato pedal overlap.
- *   - `buildCompanionTracks()` automatically adds 1–3 restrained, voiceover-safe
- *     backing tracks (low root support, warm open-voicing harmony, subtle high
- *     texture) with smooth fade-in/fade-out over [startSec, endSec].
+ * Given ONE clean ABC melody track (optionally with inline "Bm"/"G" chord
+ * symbols) + `arrange` style + video `at`/`to` seconds, the engine produces a
+ * rich, evolving, film-score arrangement automatically:
+ *   1. Deterministic humanization (phrase rubato, velocity arch, chord roll,
+ *      gentle pedal overlap, and subtle ritardando taper into `to`).
+ *   2. Cycle evolution (A -> A' -> A''): Cycle 0 stays intimate & sparse;
+ *      Cycle 1 introduces passing-tone bass motion & rhythmic pulse; Cycle 2+
+ *      adds wide stereo harmonic lift.
+ *   3. Rest-aware Call & Response: detects breathing gaps (`z2`/`z4`) in the
+ *      melody and weaves delicate 2–3 note answering figures into the pauses.
+ *   4. Calibrated air & warm bed presence so companion voices sit audibly and
+ *      politely behind voiceover without ever crowding 1–4 kHz.
  */
 import { parseAbc, type AbcChord, type AbcNote } from './abc.js';
 import type { CompiledNote, CompiledTrack, LevelPoint } from './compile.js';
@@ -94,7 +98,6 @@ export function humanizeNotes(notes: CompiledNote[], opts: HumanizeOptions): Com
   const canRoll = ROLL_INSTRUMENTS.has(inst);
   const canPedal = PEDAL_INSTRUMENTS.has(inst);
 
-  // Sort by onset time then pitch ascending
   const sorted = notes
     .map((n) => ({ ...n }))
     .sort((a, b) => a.at - b.at || a.midi - b.midi);
@@ -110,7 +113,7 @@ export function humanizeNotes(notes: CompiledNote[], opts: HumanizeOptions): Com
     }
   }
 
-  // Segment clusters into musical phrases (gap > 0.38s or > 10 clusters)
+  // Segment clusters into musical phrases (gap > 0.38s or > 12 clusters)
   const phrases: CompiledNote[][][] = [];
   let curPhrase: CompiledNote[][] = [];
   for (let c = 0; c < clusters.length; c++) {
@@ -133,14 +136,12 @@ export function humanizeNotes(notes: CompiledNote[], opts: HumanizeOptions): Com
 
   for (const phrase of phrases) {
     const len = phrase.length;
-    const phrasePeakPos = 0.58; // natural musical climax slightly past midpoint
+    const phrasePeakPos = 0.58;
     for (let i = 0; i < len; i++) {
       const cluster = phrase[i];
       const pos = len <= 1 ? 0.5 : i / (len - 1);
-      // Smooth arch: softer start (0.86), fuller peak (1.06), gentle phrase ending (0.78)
       const dist = Math.abs(pos - phrasePeakPos);
       const arch = 1.05 - 0.28 * dist * dist - (i === len - 1 && len > 2 ? 0.1 : 0);
-      // Rubato: slow sinusoidal tempo breathing + tiny finger jitter
       const rubato = Math.sin(pos * Math.PI) * 0.014 * amt;
       const jitter = (rand() - 0.5) * 0.018 * amt * (i === 0 ? 0.35 : 1);
       const rollSpread = canRoll && cluster.length > 1 ? (0.016 + rand() * 0.008) * amt : 0;
@@ -152,14 +153,12 @@ export function humanizeNotes(notes: CompiledNote[], opts: HumanizeOptions): Com
         if (shifted < maxEnd - 0.02) {
           n.at = shifted;
         }
-        // Subtle velocity voicing: top melody note slightly clearer in chords
         const topBoost = cluster.length > 1 && k === cluster.length - 1 ? 1.05 : cluster.length > 1 ? 0.92 : 1.0;
         const microVel = 1 + (rand() - 0.5) * 0.11 * amt;
         n.velocity = Math.min(0.95, Math.max(0.18, n.velocity * arch * topBoost * microVel));
 
-        // Gentle pedal/legato extension
         if (canPedal) {
-          const ext = Math.min(0.18, n.duration * 0.16 * amt);
+          const ext = Math.min(0.2, n.duration * 0.18 * amt);
           n.duration = Math.min(maxEnd - n.at, n.duration + ext);
         }
       }
@@ -171,7 +170,7 @@ export function humanizeNotes(notes: CompiledNote[], opts: HumanizeOptions): Com
 
 /** Infer a clean diatonic chord symbol for a bar of melody notes when ABC has no "Chord" marks. */
 function inferChordForBar(barNotes: AbcNote[], key?: ParsedKey): string {
-  const rootPc = key ? key.root : 0; // C major default
+  const rootPc = key ? key.root : 0;
   const isMinor = key ? /\b(minor|aeolian|dorian|phrygian|locrian)\b/i.test(key.name) : false;
   const names = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
   const deg = (semi: number, suffix: string) => `${names[(rootPc + semi) % 12]}${suffix}`;
@@ -216,6 +215,14 @@ interface TimedChord {
   start: number;
   end: number;
   chord: ParsedChord;
+  cycle: number;
+}
+
+interface MelodyGap {
+  start: number;
+  end: number;
+  prevMidi: number;
+  cycle: number;
 }
 
 export interface ExpandedAbcResult {
@@ -225,8 +232,8 @@ export interface ExpandedAbcResult {
 }
 
 /**
- * Compile a track's `abc` field into humanized notes fitted to [startSec, endSec],
- * plus optional restrained companion tracks when `track.arrange` is set.
+ * Compile a track's `abc` field into humanized, evolving notes fitted to [startSec, endSec],
+ * plus rich restrained companion tracks when `track.arrange` is set.
  */
 export function compileAbcTrack(params: {
   track: Track;
@@ -280,28 +287,34 @@ export function compileAbcTrack(params: {
 
   const rawNotes: CompiledNote[] = [];
   const timedChords: TimedChord[] = [];
-  const fadeTailSec = Math.min(2.6, Math.max(0.8, (targetEnd - startSec) * 0.12));
+  const fadeTailSec = Math.min(2.8, Math.max(0.9, (targetEnd - startSec) * 0.13));
 
-  // Repeat phrase cleanly across [startSec, targetEnd]
+  // Repeat phrase cleanly across [startSec, targetEnd] with A -> A' -> A'' dynamic evolution
   let cycle = 0;
   while (startSec + cycle * phraseSec < targetEnd - 0.04 && cycle < 200) {
     const origin = startSec + cycle * phraseSec;
+    // Subtle exposition -> development -> lift velocity contour across cycles
+    const cycleGain = cycle === 0 ? 0.93 : cycle === 1 ? 1.0 : 1.05;
     for (const n of parsed.notes) {
-      const at = origin + n.beat * beatSec;
+      let at = origin + n.beat * beatSec;
       if (at >= targetEnd - 0.03) continue;
-      const rawDur = n.durationBeats * beatSec * (n.slur ? 1.04 : 0.96);
-      const duration = Math.min(Math.max(0.05, rawDur), targetEnd - at);
-      // Natural metric emphasis + gentle fadeout approaching targetEnd
-      let vel = n.beatInBar < 0.05 ? 0.78 : Math.abs(n.beatInBar - 2) < 0.05 ? 0.7 : 0.63;
+      // Gentle ritardando in the final 2 seconds of an act
       const rem = targetEnd - at;
+      if (params.endSec !== undefined && rem < 2.0 && rem > 0.15) {
+        const rit = (1 - rem / 2.0) ** 2 * 0.045;
+        if (at + rit < targetEnd - 0.04) at += rit;
+      }
+      const rawDur = n.durationBeats * beatSec * (n.slur ? 1.05 : 0.96);
+      const duration = Math.min(Math.max(0.05, rawDur), targetEnd - at);
+      let vel = (n.beatInBar < 0.05 ? 0.78 : Math.abs(n.beatInBar - 2) < 0.05 ? 0.7 : 0.63) * cycleGain;
       if (params.endSec !== undefined && rem < fadeTailSec) {
-        vel *= 0.45 + 0.55 * (rem / fadeTailSec);
+        vel *= 0.44 + 0.56 * (rem / fadeTailSec);
       }
       rawNotes.push({
         at,
         duration,
         midi: n.midi,
-        velocity: vel,
+        velocity: Math.min(0.94, vel),
         source: 'pattern',
       });
     }
@@ -310,9 +323,9 @@ export function compileAbcTrack(params: {
       if (cStart >= targetEnd - 0.05) continue;
       const cEnd = Math.min(targetEnd, cStart + c.durationBeats * beatSec);
       try {
-        timedChords.push({ start: cStart, end: cEnd, chord: parseChord(c.symbol) });
+        timedChords.push({ start: cStart, end: cEnd, chord: parseChord(c.symbol), cycle });
       } catch {
-        // Skip unrecognized chord annotations rather than failing the whole track
+        // Skip unrecognized chord annotations
       }
     }
     cycle++;
@@ -334,11 +347,27 @@ export function compileAbcTrack(params: {
     windowEnd: targetEnd,
   });
 
+  // Detect breathing gaps (rests >= 1.15 beats) in the melody for Call & Response fills
+  const gaps: MelodyGap[] = [];
+  if (notes.length >= 2) {
+    const sortedM = [...notes].sort((a, b) => a.at - b.at);
+    for (let i = 0; i < sortedM.length - 1; i++) {
+      const curEnd = sortedM[i].at + sortedM[i].duration;
+      const nextAt = sortedM[i + 1].at;
+      if (nextAt - curEnd >= beatSec * 1.15) {
+        const gapCycle = Math.floor((curEnd - startSec) / Math.max(0.1, phraseSec));
+        gaps.push({ start: curEnd, end: nextAt, prevMidi: sortedM[i].midi, cycle: gapCycle });
+      }
+    }
+  }
+
   const companionTracks = track.arrange
     ? buildCompanionTracks({
         parent: track,
         style: track.arrange,
         chords: timedChords,
+        gaps,
+        beatSec,
         startSec,
         endSec: targetEnd,
         seed: score.seed,
@@ -364,7 +393,7 @@ function makeCompanionTrack(params: {
 }): CompiledTrack {
   const info = INSTRUMENTS[params.instrument];
   const autoDuck = params.hasVoice && params.parent.duck !== 'off';
-  const duck = autoDuck ? { auto: true, amount: 0.62, release: 0.3 } : undefined;
+  const duck = autoDuck ? { auto: true, amount: 0.64, release: 0.3 } : undefined;
   const humanized = humanizeNotes(params.notes, {
     seed: params.seed,
     trackId: params.id,
@@ -380,9 +409,9 @@ function makeCompanionTrack(params: {
     pan: params.pan,
     brightness: params.brightness,
     space: params.space,
-    vocalDip: duck?.auto ? (info?.vocalDip ?? 0.35) : 0,
+    vocalDip: duck?.auto ? (info?.vocalDip ?? 0.38) : 0,
     lowCut: info?.lowCut,
-    tail: info?.tail ?? 0.8,
+    tail: info?.tail ?? 0.85,
     duck,
     dynamics: params.dynamics,
     notes: humanized,
@@ -395,12 +424,14 @@ function buildCompanionTracks(params: {
   parent: Track;
   style: ArrangeStyle;
   chords: TimedChord[];
+  gaps: MelodyGap[];
+  beatSec: number;
   startSec: number;
   endSec: number;
   seed: number;
   hasVoice: boolean;
 }): CompiledTrack[] {
-  const { parent, style, chords, startSec, endSec, seed, hasVoice } = params;
+  const { parent, style, chords, gaps, beatSec, startSec, endSec, seed, hasVoice } = params;
   if (!chords.length || endSec <= startSec + 0.1) return [];
   const celloVoice = rustCore.studioLoaded ? 'cellos' : 'bass';
   const celloArt = rustCore.studioLoaded ? 'sustain' : undefined;
@@ -408,27 +439,77 @@ function buildCompanionTracks(params: {
 
   const total = endSec - startSec;
   const fadeOutAt = Math.max(startSec, endSec - Math.min(3.0, total * 0.16));
-  const swellMid = startSec + total * 0.55;
+  const swellMid = startSec + total * 0.56;
   const swellIn = startSec + Math.min(4.0, total * 0.22);
 
-  // Helper: low root bass line (E2–G3, MIDI 40..55)
-  const bassNotes = (velScale = 0.55, articulation?: string): CompiledNote[] =>
-    chords.map((c) => {
-      const rootPc = c.chord.bass ?? c.chord.root;
-      let midi = 36 + rootPc; // C2..B2
-      if (midi < 40) midi += 12; // keep >= E2 for clean low-end
-      return {
-        at: c.start,
-        duration: Math.max(0.15, (c.end - c.start) * 0.96),
-        midi,
-        velocity: velScale,
-        articulation,
-        source: 'chord' as const,
-      };
-    });
+  const chordAtTime = (t: number): TimedChord | undefined => {
+    for (let i = chords.length - 1; i >= 0; i--) {
+      if (t >= chords[i].start - 0.05 && t <= chords[i].end + 0.05) return chords[i];
+    }
+    return chords[0];
+  };
 
-  // Helper: warm open-voicing pad chords (D3–A4, avoiding mid-crowding)
-  const padNotes = (centerMidi: number, velScale = 0.44, minTime = startSec, articulation?: string): CompiledNote[] => {
+  const rootMidiOf = (c: ParsedChord): number => {
+    const rootPc = c.bass ?? c.root;
+    let midi = 36 + rootPc; // C2..B2
+    if (midi < 40) midi += 12; // >= E2
+    return midi;
+  };
+
+  // Evolving bass line: Cycle 0 = calm sustained root; Cycle 1+ = root + smooth 5th/passing-tone approach
+  const evolvingBassNotes = (velScale = 0.56, articulation?: string, rhythmicPulse = false): CompiledNote[] => {
+    const out: CompiledNote[] = [];
+    for (let i = 0; i < chords.length; i++) {
+      const c = chords[i];
+      const dur = c.end - c.start;
+      const root = rootMidiOf(c.chord);
+      const nextRoot = i + 1 < chords.length ? rootMidiOf(chords[i + 1].chord) : root;
+
+      if (c.cycle >= 1 && dur >= beatSec * 2.2) {
+        // Approach note on the last beat leading smoothly into next chord's root
+        const approachDur = Math.min(beatSec * 0.95, dur * 0.28);
+        const mainDur = dur - approachDur;
+        if (rhythmicPulse && mainDur >= beatSec * 1.8) {
+          // Two gentle pulses before the passing-tone approach
+          const half = mainDur * 0.5;
+          out.push({ at: c.start, duration: half * 0.95, midi: root, velocity: velScale, articulation, source: 'chord' });
+          out.push({ at: c.start + half, duration: half * 0.95, midi: root, velocity: velScale * 0.84, articulation, source: 'chord' });
+        } else {
+          out.push({ at: c.start, duration: mainDur * 0.96, midi: root, velocity: velScale, articulation, source: 'chord' });
+        }
+        // Choose 5th or stepwise passing tone toward nextRoot
+        const fifth = root + (c.chord.members[5] ?? 7);
+        const diff = nextRoot - root;
+        const approach =
+          Math.abs(diff) >= 2 && Math.abs(diff) <= 5
+            ? root + Math.sign(diff) * Math.min(2, Math.abs(diff) - 1)
+            : fifth <= 55
+              ? fifth
+              : fifth - 12;
+        out.push({
+          at: c.start + mainDur,
+          duration: Math.max(0.12, approachDur * 0.94),
+          midi: Math.max(38, Math.min(57, approach)),
+          velocity: velScale * 0.76,
+          articulation,
+          source: 'chord',
+        });
+      } else {
+        out.push({
+          at: c.start,
+          duration: Math.max(0.15, dur * 0.96),
+          midi: root,
+          velocity: velScale,
+          articulation,
+          source: 'chord',
+        });
+      }
+    }
+    return out;
+  };
+
+  // Warm open-voicing harmony pad (D3–A4), evolving gently across cycles
+  const padNotes = (centerMidi: number, velScale = 0.46, minTime = startSec, articulation?: string): CompiledNote[] => {
     const out: CompiledNote[] = [];
     let prev: number[] | null = null;
     for (const c of chords) {
@@ -437,49 +518,80 @@ function buildCompanionTracks(params: {
       prev = voices;
       const noteStart = Math.max(c.start, minTime);
       const dur = Math.max(0.15, (c.end - noteStart) * 0.98);
+      const cycleBoost = c.cycle >= 2 ? 1.12 : c.cycle === 1 ? 1.04 : 0.92;
       for (const midi of voices) {
-        out.push({ at: noteStart, duration: dur, midi, velocity: velScale, articulation, source: 'chord' });
+        out.push({ at: noteStart, duration: dur, midi, velocity: Math.min(0.75, velScale * cycleBoost), articulation, source: 'chord' });
       }
     }
     return out;
   };
 
-  // Helper: sparse high shimmer notes on alternating chord changes (air without clutter)
-  const shimmerNotes = (velScale = 0.48): CompiledNote[] => {
+  // Call & Response + gentle broken-chord air texture (fills melody rests cleanly!)
+  const airAndResponseNotes = (velScale = 0.56): CompiledNote[] => {
     const out: CompiledNote[] = [];
-    for (let i = 0; i < chords.length; i += 2) {
-      const c = chords[i];
-      const voices = voiceChord(c.chord, 74, 'open', null, [67, 88]);
-      const top = voices[voices.length - 1] ?? 74;
-      const mid = voices[Math.max(0, voices.length - 2)] ?? 69;
-      out.push({ at: c.start, duration: Math.min(1.8, c.end - c.start), midi: top, velocity: velScale, source: 'chord' });
-      if (c.end - c.start > 1.2) {
+    // 1. Delicate 2–3 note answering figures inside melody breathing gaps (z2/z4)
+    for (let g = 0; g < gaps.length; g++) {
+      const gap = gaps[g];
+      const tc = chordAtTime(gap.start);
+      if (!tc) continue;
+      const voices = voiceChord(tc.chord, 74, 'open', null, [65, 86]).sort((a, b) => a - b);
+      if (!voices.length) continue;
+      const avail = gap.end - gap.start - beatSec * 0.35;
+      if (avail < beatSec * 0.6) continue;
+      const step = Math.min(beatSec * 0.48, avail / 3);
+      const t0 = gap.start + beatSec * 0.22;
+      const count = avail >= beatSec * 1.25 ? 3 : 2;
+      // Alternate ascending and descending delicate echo
+      const seq = g % 2 === 0 ? voices.slice(-count) : voices.slice(-count).reverse();
+      for (let k = 0; k < seq.length; k++) {
+        const at = t0 + k * step;
+        if (at >= gap.end - 0.12) break;
         out.push({
-          at: c.start + (c.end - c.start) * 0.5,
-          duration: Math.min(1.4, (c.end - c.start) * 0.5),
-          midi: mid,
-          velocity: velScale * 0.78,
+          at,
+          duration: Math.min(1.6, gap.end - at + 0.25),
+          midi: seq[k],
+          velocity: velScale * (0.95 - k * 0.1),
           source: 'chord',
         });
       }
+    }
+
+    // 2. Soft rolled 3-note chord bloom on alternating phrase downbeats (Cycle 1+ or sparse on Cycle 0)
+    for (let i = 0; i < chords.length; i += 2) {
+      const c = chords[i];
+      if (c.cycle === 0 && i % 4 !== 0) continue;
+      const voices = voiceChord(c.chord, 74, 'open', null, [64, 86]).sort((a, b) => a - b);
+      const take = voices.slice(-3);
+      take.forEach((midi, idx) => {
+        const at = c.start + idx * 0.055;
+        if (at < c.end - 0.05) {
+          out.push({
+            at,
+            duration: Math.min(1.8, c.end - at),
+            midi,
+            velocity: velScale * (0.76 + idx * 0.06),
+            source: 'chord',
+          });
+        }
+      });
     }
     return out;
   };
 
   const gentleArc: LevelPoint[] = [
-    { at: startSec, level: 0.35 },
-    { at: swellIn, level: 0.56 },
-    { at: swellMid, level: 0.66 },
+    { at: startSec, level: 0.38 },
+    { at: swellIn, level: 0.58 },
+    { at: swellMid, level: 0.68 },
     { at: fadeOutAt, level: 0.52 },
     { at: endSec, level: 0.2 },
   ];
 
   const lateSwellArc: LevelPoint[] = [
-    { at: startSec, level: 0.22 },
-    { at: swellIn, level: 0.44 },
-    { at: swellMid, level: 0.62 },
-    { at: fadeOutAt, level: 0.48 },
-    { at: endSec, level: 0.16 },
+    { at: startSec, level: 0.26 },
+    { at: swellIn, level: 0.48 },
+    { at: swellMid, level: 0.66 },
+    { at: fadeOutAt, level: 0.5 },
+    { at: endSec, level: 0.18 },
   ];
 
   const out: CompiledTrack[] = [];
@@ -490,11 +602,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__bass`,
         instrument: celloVoice,
         parent,
-        gainOffset: -9,
+        gainOffset: -8.5,
         pan: 0.22,
-        brightness: 0.45,
-        space: 0.45,
-        notes: bassNotes(0.52, celloArt),
+        brightness: 0.46,
+        space: 0.46,
+        notes: evolvingBassNotes(0.54, celloArt, false),
         dynamics: gentleArc,
         hasVoice,
         seed,
@@ -509,11 +621,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__bass`,
         instrument: celloVoice,
         parent,
-        gainOffset: -8.5,
+        gainOffset: -8,
         pan: 0.28,
-        brightness: 0.44,
+        brightness: 0.46,
         space: 0.48,
-        notes: bassNotes(0.56, celloArt),
+        notes: evolvingBassNotes(0.58, celloArt, true),
         dynamics: gentleArc,
         hasVoice,
         seed,
@@ -522,16 +634,34 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__bed`,
         instrument: 'pad',
         parent,
-        gainOffset: -13.5,
-        pan: -0.22,
-        brightness: 0.36,
+        gainOffset: -9.5,
+        pan: -0.24,
+        brightness: 0.38,
         space: 0.58,
-        notes: padNotes(55, 0.42),
+        notes: padNotes(55, 0.46),
         dynamics: lateSwellArc,
         hasVoice,
         seed,
       }),
     );
+    const resp = airAndResponseNotes(0.52);
+    if (resp.length) {
+      out.push(
+        makeCompanionTrack({
+          id: `${parent.id}__air`,
+          instrument: harpVoice,
+          parent,
+          gainOffset: -6.5,
+          pan: 0.34,
+          brightness: 0.72,
+          space: 0.52,
+          notes: resp,
+          dynamics: gentleArc,
+          hasVoice,
+          seed,
+        }),
+      );
+    }
     return out;
   }
 
@@ -541,11 +671,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__bass`,
         instrument: celloVoice,
         parent,
-        gainOffset: -9,
+        gainOffset: -8.5,
         pan: 0.3,
-        brightness: 0.46,
+        brightness: 0.48,
         space: 0.5,
-        notes: bassNotes(0.54, celloArt),
+        notes: evolvingBassNotes(0.56, celloArt, false),
         dynamics: gentleArc,
         hasVoice,
         seed,
@@ -554,11 +684,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__air`,
         instrument: harpVoice,
         parent,
-        gainOffset: -10.5,
-        pan: -0.32,
-        brightness: 0.72,
-        space: 0.52,
-        notes: shimmerNotes(0.48),
+        gainOffset: -5.5,
+        pan: -0.34,
+        brightness: 0.76,
+        space: 0.54,
+        notes: airAndResponseNotes(0.58),
         dynamics: gentleArc,
         hasVoice,
         seed,
@@ -573,11 +703,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__bass`,
         instrument: celloVoice,
         parent,
-        gainOffset: -8,
+        gainOffset: -7.5,
         pan: 0.3,
-        brightness: 0.48,
+        brightness: 0.5,
         space: 0.5,
-        notes: bassNotes(0.58, celloArt),
+        notes: evolvingBassNotes(0.6, celloArt, true),
         dynamics: gentleArc,
         hasVoice,
         seed,
@@ -586,11 +716,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__strings`,
         instrument: 'strings',
         parent,
-        gainOffset: -11.5,
-        pan: -0.26,
-        brightness: 0.52,
-        space: 0.56,
-        notes: padNotes(57, 0.46, startSec + Math.min(3.5, total * 0.15)),
+        gainOffset: -10.5,
+        pan: -0.28,
+        brightness: 0.54,
+        space: 0.58,
+        notes: padNotes(57, 0.48, startSec + Math.min(3.0, total * 0.14)),
         dynamics: lateSwellArc,
         hasVoice,
         seed,
@@ -599,11 +729,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__air`,
         instrument: harpVoice,
         parent,
-        gainOffset: -11,
-        pan: 0.36,
-        brightness: 0.76,
-        space: 0.5,
-        notes: shimmerNotes(0.46),
+        gainOffset: -6,
+        pan: 0.38,
+        brightness: 0.78,
+        space: 0.52,
+        notes: airAndResponseNotes(0.56),
         dynamics: lateSwellArc,
         hasVoice,
         seed,
@@ -618,11 +748,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__bass`,
         instrument: 'upright-bass',
         parent,
-        gainOffset: -6.5,
+        gainOffset: -6,
         pan: 0.1,
-        brightness: 0.42,
+        brightness: 0.44,
         space: 0.25,
-        notes: bassNotes(0.62),
+        notes: evolvingBassNotes(0.64, undefined, true),
         dynamics: gentleArc,
         hasVoice,
         seed,
@@ -631,11 +761,11 @@ function buildCompanionTracks(params: {
         id: `${parent.id}__bed`,
         instrument: 'pad',
         parent,
-        gainOffset: -12.5,
-        pan: -0.2,
-        brightness: 0.38,
+        gainOffset: -9.5,
+        pan: -0.22,
+        brightness: 0.4,
         space: 0.5,
-        notes: padNotes(56, 0.42),
+        notes: padNotes(56, 0.44),
         dynamics: gentleArc,
         hasVoice,
         seed,
@@ -650,11 +780,11 @@ function buildCompanionTracks(params: {
       id: `${parent.id}__sub`,
       instrument: 'sub',
       parent,
-      gainOffset: -8.5,
+      gainOffset: -8,
       pan: 0,
-      brightness: 0.35,
+      brightness: 0.36,
       space: 0.2,
-      notes: bassNotes(0.56),
+      notes: evolvingBassNotes(0.58, undefined, true),
       dynamics: gentleArc,
       hasVoice,
       seed,
@@ -663,11 +793,11 @@ function buildCompanionTracks(params: {
       id: `${parent.id}__glass`,
       instrument: 'liquid-glass',
       parent,
-      gainOffset: -11.5,
-      pan: -0.25,
-      brightness: 0.65,
+      gainOffset: -8.5,
+      pan: -0.26,
+      brightness: 0.68,
       space: 0.58,
-      notes: padNotes(62, 0.42),
+      notes: padNotes(62, 0.46),
       dynamics: lateSwellArc,
       hasVoice,
       seed,

@@ -442,6 +442,33 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
     }
   });
 
+  // Gentle automatic transient ducking (~2.6 dB) on music tracks when punchy foreground FX hit
+  const FOREGROUND_FX = new Set([
+    'boom', 'impact', 'hit', 'cymbal-swell', 'riser', 'whoosh-air', 'whoosh', 'gliss-guzheng', 'data-reveal', 'bell-tree',
+  ]);
+  const fxIndices: number[] = [];
+  compiled.tracks.forEach((track, ti) => {
+    if (track.instrument && FOREGROUND_FX.has(track.instrument) && track.notes.length > 0) {
+      fxIndices.push(ti);
+    }
+  });
+  if (fxIndices.length > 0) {
+    const fxMix: Stereo = [new Float32Array(n), new Float32Array(n)];
+    for (const ti of fxIndices) {
+      for (let c = 0; c < 2; c++) for (let i = 0; i < n; i++) fxMix[c][i] += buses[ti][c][i];
+    }
+    const fxEnv = envelope(fxMix, sr, 0.16);
+    compiled.tracks.forEach((track, ti) => {
+      if (track.role !== 'music') return;
+      if (track.instrument && INSTRUMENTS[track.instrument]?.unpitched) return;
+      for (let i = 0; i < n; i++) {
+        const g = 1 - 0.26 * fxEnv[i];
+        buses[ti][0][i] *= g;
+        buses[ti][1][i] *= g;
+      }
+    });
+  }
+
   const levels = opts.envelopes ? buses.map((bus) => levelFollower(bus, sr)) : undefined;
 
   if (compiled.tracks.some((t) => t.role === 'voice')) {
