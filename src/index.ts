@@ -34,7 +34,7 @@ export {
   type PaletteSpec,
 } from './palettes.js';
 export { serveMcp, type McpServerOptions } from './mcp.js';
-export { delay, hall, limit, reverb } from './effects.js';
+export { applyTransauralConcertStage, delay, hall, limit, placeOnSpacedAbStage, reverb } from './effects.js';
 export {
   DRUM_KITS,
   DRUM_NAMES,

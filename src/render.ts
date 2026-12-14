@@ -7,9 +7,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { compile, type CompiledNote, type CompiledScore, type CompiledTrack, type Issue, type LevelPoint } from './compile.js';
 import { dbToGain, gainToDb, OnePole, rng, Svf } from './dsp.js';
-import { hall, limit, reverb } from './effects.js';
+import { applyTransauralConcertStage, hall, limit, placeOnSpacedAbStage, reverb } from './effects.js';
 import { INSTRUMENTS, type InstrumentInfo } from './instruments.js';
 import { LITE_STRIP_DEFAULTS, isDrumKitVoice, rustCore, rustLiteInstrument, rustStudioInstrument } from './rust-core.js';
+import { renderTrackNotesWithPhysics } from './resonance.js';
 import type { Score, Track } from './schema.js';
 import { renderSfx } from './sfx.js';
 import { getVoiceEngine } from './voices.js';
@@ -341,15 +342,19 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
   const useBuiltInStrip = opts.trackStrip !== false;
   const useBuiltInMaster = opts.masterStrip !== false;
 
+  const musicTracksWithNotes = compiled.tracks.filter((t) => t.role === 'music' && t.notes.length > 0).length;
+  const maxMusicSpace = compiled.tracks.reduce((m, t) => (t.role === 'music' ? Math.max(m, t.space) : m), 0);
+  const useConcert3DStage = (orchestral || acousticLite) && musicTracksWithNotes >= 2 && maxMusicSpace >= 0.12;
+
   const buses = compiled.tracks.map((track): Stereo => {
     const buf: Stereo = [new Float32Array(n), new Float32Array(n)];
-    const rand = rng(compiled.seed ^ hash(track.id));
+    const trackSeed = (compiled.seed ^ hash(track.id)) >>> 0;
+    const rand = rng(trackSeed);
     const plays = track.notes.length > 0;
     const inst = plays ? (opts.instruments?.(track.source) ?? liteInstrument(track.source, track.notes)) : undefined;
     const ctx: NoteContext = { sampleRate: sr, rand, track: track.source, brightness: track.brightness, dynamics: track.dynamics };
-    for (const note of track.notes) {
-      const audio = inst!.renderNote(note, note.midi, ctx);
-      addPanned(buf, audio, Math.round(note.at * sr), 0);
+    if (plays && inst) {
+      renderTrackNotesWithPhysics(buf, track.instrument, inst, track.notes, ctx, trackSeed);
     }
     for (const e of track.sfx) {
       addPanned(buf, renderSfx(e, sr, rand), Math.round(e.start * sr), e.pan);
@@ -361,12 +366,16 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
       addPanned(buf, slice, Math.round(clip.at * sr), 0, dbToGain(clip.gain) / Math.SQRT2);
     }
     const g = dbToGain(track.gain);
-    const angle = ((track.pan + 1) * Math.PI) / 4;
-    const gains = [Math.cos(angle) * Math.SQRT2 * g, Math.sin(angle) * Math.SQRT2 * g];
-    for (let c = 0; c < 2; c++) {
-      const hp = new OnePole(sr);
-      const x = buf[c];
-      for (let i = 0; i < n; i++) x[i] = (track.lowCut ? hp.high(x[i], track.lowCut) : x[i]) * gains[c];
+    if (useConcert3DStage && track.role === 'music' && plays && !isDrumKitVoice(track.instrument)) {
+      placeOnSpacedAbStage(buf, track.pan, g, track.lowCut ?? 0, sr, true);
+    } else {
+      const angle = ((track.pan + 1) * Math.PI) / 4;
+      const gains = [Math.cos(angle) * Math.SQRT2 * g, Math.sin(angle) * Math.SQRT2 * g];
+      for (let c = 0; c < 2; c++) {
+        const hp = new OnePole(sr);
+        const x = buf[c];
+        for (let i = 0; i < n; i++) x[i] = (track.lowCut ? hp.high(x[i], track.lowCut) : x[i]) * gains[c];
+      }
     }
     if (plays && isDrumKitVoice(track.instrument) && Math.abs(track.brightness - 0.5) > 0.01) {
       const gainDb = track.brightness < 0.5
@@ -490,93 +499,115 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
   }
 
   const mix: Stereo = [new Float32Array(n), new Float32Array(n)];
-  const rvIn: Stereo = [new Float32Array(n), new Float32Array(n)];
+  const rvFront: Stereo = [new Float32Array(n), new Float32Array(n)];
+  const rvBack: Stereo = [new Float32Array(n), new Float32Array(n)];
+  const BACK_STAGE = new Set([
+    'horns', 'horn', 'trumpets', 'trombones', 'tuba', 'choir', 'timpani', 'percussion',
+    'pad', 'sweep-pad', 'strings', 'pipe-organ',
+  ]);
   compiled.tracks.forEach((track, ti) => {
+    const isBack = (track.instrument !== undefined && BACK_STAGE.has(track.instrument)) || track.space >= 0.38;
+    const sendDst = isBack ? rvBack : rvFront;
     for (let c = 0; c < 2; c++) {
       const x = buses[ti][c];
       for (let i = 0; i < n; i++) {
         mix[c][i] += x[i];
-        if (track.space) rvIn[c][i] += x[i] * track.space;
+        if (track.space) sendDst[c][i] += x[i] * track.space;
       }
     }
   });
   if (compiled.tracks.some((t) => t.space > 0)) {
-    const [wl, wr] = orchestral ? hall(rvIn[0], rvIn[1], sr, { decay: 2.3, predelay: 0.024 }) : acousticLite ? hall(rvIn[0], rvIn[1], sr, { decay: 1.45, predelay: 0.016, damping: 8200 }) : reverb(rvIn[0], rvIn[1], 0.55, 0.48, sr);
+    const [wl, wr] = orchestral
+      ? hall(rvFront[0], rvFront[1], sr, {
+          decay: 2.35,
+          predelay: 0.026,
+          damping: 7200,
+          early: 0.5,
+          backL: rvBack[0],
+          backR: rvBack[1],
+        })
+      : acousticLite
+        ? hall(rvFront[0], rvFront[1], sr, {
+            decay: 1.55,
+            predelay: 0.018,
+            damping: 7400,
+            early: 0.46,
+            backL: rvBack[0],
+            backR: rvBack[1],
+          })
+        : reverb(
+            Float32Array.from(rvFront[0], (v, i) => v + rvBack[0][i]),
+            Float32Array.from(rvFront[1], (v, i) => v + rvBack[1][i]),
+            0.55,
+            0.48,
+            sr,
+          );
     for (let i = 0; i < n; i++) {
       mix[0][i] += wl[i];
       mix[1][i] += wr[i];
     }
   }
+  const peakCoeffs = (freq: number, q: number, gainDb: number): [number, number, number, number, number] => {
+    const a = 10 ** (gainDb / 40);
+    const w0 = (2 * Math.PI * freq) / sr;
+    const cw = Math.cos(w0);
+    const alpha = Math.sin(w0) / (2 * q);
+    const a0 = 1 + alpha / a;
+    return [(1 + alpha * a) / a0, (-2 * cw) / a0, (1 - alpha * a) / a0, (-2 * cw) / a0, (1 - alpha / a) / a0];
+  };
+  const shelfCoeffs = (freq: number, q: number, gainDb: number): [number, number, number, number, number] => {
+    const a = 10 ** (gainDb / 40);
+    const w0 = (2 * Math.PI * freq) / sr;
+    const cw = Math.cos(w0);
+    const alpha = Math.sin(w0) / (2 * q);
+    const twoSqrtAAlpha = 2 * Math.sqrt(a) * alpha;
+    const a0 = a + 1 - (a - 1) * cw + twoSqrtAAlpha;
+    return [
+      (a * (a + 1 + (a - 1) * cw + twoSqrtAAlpha)) / a0,
+      (-2 * a * (a - 1 + (a + 1) * cw)) / a0,
+      (a * (a + 1 + (a - 1) * cw - twoSqrtAAlpha)) / a0,
+      (2 * (a - 1 - (a + 1) * cw)) / a0,
+      (a + 1 - (a - 1) * cw - twoSqrtAAlpha) / a0,
+    ];
+  };
+  // Project multi-track acoustic/orchestral ensembles into a 3D out-of-speaker concert stage (while anchoring <130 Hz bass)
+  if (useConcert3DStage) {
+    const stageStrength = Math.min(1.0, 0.55 + maxMusicSpace * 0.95);
+    applyTransauralConcertStage(mix[0], mix[1], sr, stageStrength);
+  } else if ((orchestral || acousticLite) && compiled.tracks.length > 1) {
+    const lfAnchorA = 1 - Math.exp((-2 * Math.PI * 125) / sr);
+    let sideLow = 0;
+    for (let i = 0; i < n; i++) {
+      const mid = 0.5 * (mix[0][i] + mix[1][i]);
+      const side = 0.5 * (mix[0][i] - mix[1][i]);
+      sideLow += lfAnchorA * (side - sideLow);
+      const cleanSide = side - sideLow * 0.78;
+      mix[0][i] = mid + cleanSide;
+      mix[1][i] = mid - cleanSide;
+    }
+  }
   if (useBuiltInMaster) {
     if (orchestral) {
-      // Built-in acoustic master EQ: clear boxy low-mid mud, add natural presence & 8.5 kHz air sparkle
-      const peakCoeffs = (freq: number, q: number, gainDb: number): [number, number, number, number, number] => {
-        const a = 10 ** (gainDb / 40);
-        const w0 = (2 * Math.PI * freq) / sr;
-        const cw = Math.cos(w0);
-        const alpha = Math.sin(w0) / (2 * q);
-        const a0 = 1 + alpha / a;
-        return [(1 + alpha * a) / a0, (-2 * cw) / a0, (1 - alpha * a) / a0, (-2 * cw) / a0, (1 - alpha / a) / a0];
-      };
-      const shelfCoeffs = (freq: number, q: number, gainDb: number): [number, number, number, number, number] => {
-        const a = 10 ** (gainDb / 40);
-        const w0 = (2 * Math.PI * freq) / sr;
-        const cw = Math.cos(w0);
-        const alpha = Math.sin(w0) / (2 * q);
-        const twoSqrtAAlpha = 2 * Math.sqrt(a) * alpha;
-        const a0 = a + 1 - (a - 1) * cw + twoSqrtAAlpha;
-        return [
-          (a * (a + 1 + (a - 1) * cw + twoSqrtAAlpha)) / a0,
-          (-2 * a * (a - 1 + (a + 1) * cw)) / a0,
-          (a * (a + 1 + (a - 1) * cw - twoSqrtAAlpha)) / a0,
-          (2 * (a - 1 - (a + 1) * cw)) / a0,
-          (a + 1 - (a - 1) * cw - twoSqrtAAlpha) / a0,
-        ];
-      };
-      const cMud = peakCoeffs(320, 0.9, -1.2);
-      const cPres = peakCoeffs(2800, 0.8, 0.8);
-      const cAir = shelfCoeffs(8500, 0.7, 3.6);
+      // Pure linear acoustic master EQ (no polynomial intermodulation exciter): clear low-mid boxiness, warm presence, silky air
+      const cMud = peakCoeffs(290, 0.85, -1.2);
+      const cHarsh = peakCoeffs(3400, 1.4, -0.6);
+      const cAir = shelfCoeffs(9200, 0.7, 1.6);
       for (let c = 0; c < 2; c++) {
         const fMud = new Biquad(...cMud);
-        const fPres = new Biquad(...cPres);
+        const fHarsh = new Biquad(...cHarsh);
         const fAir = new Biquad(...cAir);
         const x = mix[c];
-        for (let i = 0; i < n; i++) x[i] = fAir.process(fPres.process(fMud.process(x[i])));
-      }
-      // Subtle phase-locked 8-15.5kHz harmonic air exciter for Studio acoustic instruments
-      const aHp1 = Math.exp((-2 * Math.PI * 2400) / sr);
-      const aHp2 = Math.exp((-2 * Math.PI * 8200) / sr);
-      const aLp = 1 - Math.exp((-2 * Math.PI * 15500) / sr);
-      for (let c = 0; c < 2; c++) {
-        const x = mix[c];
-        let hp1x = 0, hp1y = 0, hp2x = 0, hp2y = 0, lpy = 0;
-        for (let i = 0; i < n; i++) {
-          const v = x[i];
-          const u = aHp1 * (hp1y + v - hp1x); hp1x = v; hp1y = u;
-          const u2 = u * u;
-          const dr = (u2 * 18.0 + u * u2 * 36.0) / (1 + 12.0 * Math.abs(u));
-          const h = aHp2 * (hp2y + dr - hp2x); hp2x = dr; hp2y = h;
-          lpy += aLp * (h - lpy);
-          x[i] = v + lpy * 0.85;
-        }
+        for (let i = 0; i < n; i++) x[i] = fAir.process(fHarsh.process(fMud.process(x[i])));
       }
     } else if (acousticLite) {
-      // Acoustic Lite keys/guitar/mallets: gentle air exciter + warm clarity (no harsh electronic clipping)
-      const aHp1 = Math.exp((-2 * Math.PI * 2400) / sr);
-      const aHp2 = Math.exp((-2 * Math.PI * 8200) / sr);
-      const aLp = 1 - Math.exp((-2 * Math.PI * 15500) / sr);
+      // Pure linear warm clarity for acoustic Lite keys/guitar/mallets (zero harsh polynomial waveshaping)
+      const cMud = peakCoeffs(270, 0.85, -1.0);
+      const cAir = shelfCoeffs(9000, 0.7, 1.5);
       for (let c = 0; c < 2; c++) {
+        const fMud = new Biquad(...cMud);
+        const fAir = new Biquad(...cAir);
         const x = mix[c];
-        let hp1x = 0, hp1y = 0, hp2x = 0, hp2y = 0, lpy = 0;
-        for (let i = 0; i < n; i++) {
-          const v = x[i];
-          const u = aHp1 * (hp1y + v - hp1x); hp1x = v; hp1y = u;
-          const u2 = u * u;
-          const dr = (u2 * 18.0 + u * u2 * 36.0) / (1 + 12.0 * Math.abs(u));
-          const h = aHp2 * (hp2y + dr - hp2x); hp2x = dr; hp2y = h;
-          lpy += aLp * (h - lpy);
-          x[i] = v + lpy * 1.65;
-        }
+        for (let i = 0; i < n; i++) x[i] = fAir.process(fMud.process(x[i]));
       }
     } else if (electronicPlayed) {
       rustCore.runElectronicMaster(mix[0], mix[1], sr);

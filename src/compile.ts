@@ -908,15 +908,27 @@ export function compile(score: Score, opts: CompileOptions = {}): CompiledScore 
         ? { by: track.duck.by, amount: track.duck.amount, release: track.duck.release }
         : undefined;
 
+    const arrangedDefaultPan = track.arrange && track.pan === undefined
+      ? (track.instrument === 'cello' || track.instrument === 'cellos' || track.instrument === 'guzheng' || track.instrument === 'tenor-sax'
+          ? 0.18
+          : track.instrument === 'violin' || track.instrument === 'violins' || track.instrument === 'flute'
+            ? -0.18
+            : -0.14)
+      : undefined;
+    const baseSpace = track.space ?? info?.space ?? (track.role === 'sfx' ? 0.3 : 0);
+    const arrangedSpace = track.arrange && track.space === undefined && track.arrange !== 'warm-lofi'
+      ? Math.max(baseSpace, 0.38)
+      : baseSpace;
+
     compiledTracks.push({
       source: track,
       id: track.id,
       role: track.role,
       instrument: track.instrument,
       gain: (info?.gain ?? (track.role === 'sfx' ? 2 : 0)) + track.gain,
-      pan: track.pan ?? info?.pan ?? 0,
+      pan: track.pan ?? arrangedDefaultPan ?? info?.pan ?? 0,
       brightness: track.brightness,
-      space: track.space ?? info?.space ?? (track.role === 'sfx' ? 0.3 : 0),
+      space: arrangedSpace,
       vocalDip: duck?.auto ? info?.vocalDip ?? 0 : 0,
       lowCut: info?.lowCut,
       tail: info?.tail ?? (track.sfx.length ? 1 : 0.2),

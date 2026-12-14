@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ARRANGE_STYLES, compile, parseAbc, parseScore, render } from './index.js';
+import { ARRANGE_STYLES, compile, hall, parseAbc, parseScore, render } from './index.js';
 
 test('parseAbc parses key signatures, accidentals, chords, ties, triplets, broken rhythms, and repeats', () => {
   const parsed = parseAbc(
@@ -109,7 +109,171 @@ test('all 6 arrange styles render cleanly even without inline chord annotations 
     });
     const c = compile(score);
     assert.ok(c.tracks.length >= 2, `style ${style} generates at least one companion track`);
+    assert.deepEqual(c.issues, [], `style ${style} has zero compiler issues`);
     const r = render(score);
     assert.ok(r.left.every(Number.isFinite) && r.left.some((v) => Math.abs(v) > 0.005), `style ${style} renders audio`);
   }
+});
+
+test('Viterbi functional harmony infers dominant cadences on naked minor ABC and keeps lead in foreground', () => {
+  const score = parseScore({
+    seed: 42,
+    tempo: { bpm: 88, meter: '4/4' },
+    key: 'D minor',
+    tracks: [
+      {
+        id: 'theme',
+        instrument: 'felt-piano',
+        arrange: 'cinematic',
+        at: 0,
+        to: 22.5,
+        abc: 'L:1/8\n| D2 A2 d3 e | f2 e d A4 | G2 d2 g2 f e | ^c4 z4 |\n| d2 f2 a2 g f | e3 d c2 A2 | _B2 d2 e2 ^c2 | d4 z4 |',
+      },
+    ],
+  });
+  const c = compile(score);
+  assert.deepEqual(c.issues, [], `expected zero issues on naked D-minor cinematic ensemble: ${JSON.stringify(c.issues)}`);
+  assert.ok(c.tracks.length >= 5, `cinematic arrangement expands full multi-section ensemble (${c.tracks.length} tracks)`);
+
+  // Bar 4 (^c4 half-cadence, ~8.18s) should resolve bass to dominant A (pitch class 9), and Bar 8 (d4, ~19.1s) to tonic D (pitch class 2)
+  const bass = c.tracks.find((t) => t.id === 'theme__bass')!;
+  const bar4Bass = bass.notes.find((n) => n.at >= 8.0 && n.at <= 8.6);
+  const bar8Bass = bass.notes.find((n) => n.at >= 18.8 && n.at <= 19.5);
+  assert.ok(bar4Bass && bar4Bass.midi % 12 === 9, `bar 4 half-cadence lands on dominant A bass (got ${bar4Bass?.midi})`);
+  assert.ok(bar8Bass && bar8Bass.midi % 12 === 2, `bar 8 authentic cadence lands on tonic D bass (got ${bar8Bass?.midi})`);
+
+  // Render with envelopes and verify lead track is loudest foreground voice
+  const r = render(score, { envelopes: true });
+  const energyOf = (id: string) => {
+    const env = r.envelopes!.find((e) => e.id === id)!.level;
+    let sq = 0;
+    for (let i = 0; i < env.length; i++) sq += env[i] * env[i];
+    return sq;
+  };
+  const leadE = energyOf('theme');
+  for (const t of c.tracks) {
+    if (t.id === 'theme') continue;
+    assert.ok(leadE > energyOf(t.id), `lead track "theme" leads companion "${t.id}"`);
+  }
+});
+
+test('true-stereo 3D shoebox hall preserves Left vs Right stage placement instead of collapsing to mono', () => {
+  const sr = 48000;
+  const n = sr;
+  const inL = new Float32Array(n);
+  const inR = new Float32Array(n);
+  // Short burst panned hard Left
+  for (let i = 0; i < 400; i++) inL[i] = Math.sin((2 * Math.PI * 440 * i) / sr) * Math.exp(-i / 120);
+  const [wetL, wetR] = hall(inL, inR, sr, { decay: 2.0, predelay: 0.02 });
+  // Early reflection window (20ms..55ms) must carry significantly more energy on Left than Right, while tail spreads to stereo
+  let erL = 0;
+  let erR = 0;
+  for (let i = Math.floor(0.02 * sr); i < Math.floor(0.055 * sr); i++) {
+    erL += wetL[i] * wetL[i];
+    erR += wetR[i] * wetR[i];
+  }
+  assert.ok(erL > erR * 1.35, `left-stage source excites stronger left-wall early reflections (${erL.toExponential(2)} vs ${erR.toExponential(2)})`);
+  assert.ok(erR > 1e-8, 'cross-stage reflections reach right channel naturally');
+});
+
+test('multi-track acoustic 3D Spaced-AB + Transaural Concert Stage projects out-of-speaker Side energy while keeping <110 Hz bass phase-coherent and mono-safe', () => {
+  const score = parseScore({
+    seed: 19,
+    tempo: { bpm: 72, meter: '4/4' },
+    key: 'G major',
+    tracks: [
+      {
+        id: 'bass-foundation',
+        instrument: 'upright-bass',
+        pan: 0.14,
+        space: 0.30,
+        notes: [
+          { at: '1:1', pitch: 'G1', duration: '1bar', velocity: 0.78 },
+          { at: '2:1', pitch: 'A1', duration: '1bar', velocity: 0.76 },
+          { at: '3:1', pitch: 'D2', duration: '1bar', velocity: 0.80 },
+          { at: '4:1', pitch: 'G1', duration: '1bar', velocity: 0.78 },
+        ],
+      },
+      {
+        id: 'piano-left',
+        instrument: 'felt-piano',
+        pan: -0.28,
+        space: 0.44,
+        chords: [{ progression: 'G Am7 D7 G', per: '1bar', style: 'fingerpick', register: 'G3' }],
+      },
+      {
+        id: 'melody-right',
+        instrument: 'piano',
+        pan: 0.26,
+        space: 0.44,
+        notes: [
+          { at: '1:1', pitch: 'G4', duration: '1/2', velocity: 0.75 },
+          { at: '1:3', pitch: 'F#4', duration: '1/2', velocity: 0.72 },
+          { at: '2:1', pitch: 'E4', duration: '1/1', velocity: 0.78 },
+        ],
+      },
+    ],
+  });
+  const { left, right, sampleRate: sr } = render(score);
+  assert.ok(left.every(Number.isFinite) && right.every(Number.isFinite));
+
+  // True 4th-order Butterworth 95 Hz bass probe + 280..3200 Hz transaural surround band check
+  const makeLp95 = () => {
+    const w0 = (2 * Math.PI * 95) / sr;
+    const cw = Math.cos(w0);
+    const alpha = Math.sin(w0) / Math.SQRT2;
+    const a0 = 1 + alpha;
+    const b0 = ((1 - cw) * 0.5) / a0;
+    const b1 = (1 - cw) / a0;
+    const a1 = (-2 * cw) / a0;
+    const a2 = (1 - alpha) / a0;
+    let z1 = 0, z2 = 0;
+    return (x: number) => {
+      const y = b0 * x + z1;
+      z1 = b1 * x - a1 * y + z2;
+      z2 = b0 * x - a2 * y;
+      return y;
+    };
+  };
+  const lpL1 = makeLp95(), lpL2 = makeLp95();
+  const lpR1 = makeLp95(), lpR2 = makeLp95();
+  const hp280A = Math.exp((-2 * Math.PI * 280) / sr);
+  const lp3200A = 1 - Math.exp((-2 * Math.PI * 3200) / sr);
+  let hpPrevInL = 0, hpOutL = 0, bpL = 0;
+  let hpPrevInR = 0, hpOutR = 0, bpR = 0;
+  let lowLL = 0, lowRR = 0, lowLR = 0;
+  let midEnergy = 0, sideEnergy = 0, monoEnergy = 0;
+
+  for (let i = 0; i < left.length; i++) {
+    const xl = left[i];
+    const xr = right[i];
+    const bl = lpL2(lpL1(xl));
+    const br = lpR2(lpR1(xr));
+    lowLL += bl * bl;
+    lowRR += br * br;
+    lowLR += bl * br;
+
+    hpOutL = hp280A * (hpOutL + xl - hpPrevInL);
+    hpPrevInL = xl;
+    bpL += lp3200A * (hpOutL - bpL);
+
+    hpOutR = hp280A * (hpOutR + xr - hpPrevInR);
+    hpPrevInR = xr;
+    bpR += lp3200A * (hpOutR - bpR);
+
+    const m = 0.5 * (bpL + bpR);
+    const s = 0.5 * (bpL - bpR);
+    midEnergy += m * m;
+    sideEnergy += s * s;
+    const mono = 0.5 * (xl + xr);
+    monoEnergy += mono * mono;
+  }
+
+  const lowCorr = lowLR / Math.sqrt(Math.max(1e-12, lowLL * lowRR));
+  const sideOverMidDb = 10 * Math.log10(Math.max(1e-12, sideEnergy) / Math.max(1e-12, midEnergy));
+  const monoRms = Math.sqrt(monoEnergy / left.length);
+
+  assert.ok(lowCorr > 0.88, `low bass (<110 Hz) stays phase-coherent in center (corr=${lowCorr.toFixed(3)})`);
+  assert.ok(sideOverMidDb > 1.5, `280-3200 Hz transaural stage projects strong Side surround field (${sideOverMidDb.toFixed(2)} dB)`);
+  assert.ok(monoRms > 0.015, `mono downmix remains healthy and uncancelled (monoRms=${monoRms.toFixed(4)})`);
 });
