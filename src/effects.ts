@@ -531,3 +531,115 @@ export function applyTransauralConcertStage(
     r[i] = lowMono * 1.04 + midH * midGain - cleanSideH * sideGain;
   }
 }
+
+/**
+ * Punch-Preserving Out-of-Speaker 3D Electronic Stage (`applyElectronic3DStage`):
+ *   1. Hard-locks `< 155 Hz` kick & sub-bass energy phase-coherently in dead center (`-24 dB/oct` Side cut)
+ *      for maximum chest slam.
+ *   2. Real-time Fast-Crest Transient Guard (`1.8 ms` attack / `40 ms` release): detects sharp kick/snare/clap
+ *      transients and momentarily ducks cross-ear cancellation during drum impacts so transients crack
+ *      right in front of the listener with zero phase smearing, then blooms open between hits so
+ *      pads, supersaws, leads, arps, and stereo fx float 1-2 meters outside laptop/desktop speakers!
+ */
+export function applyElectronic3DStage(
+  l: Float32Array,
+  r: Float32Array,
+  sampleRate: number,
+  strength = 0.92,
+): void {
+  const n = l.length;
+  if (n < 64 || strength <= 0 || sampleRate < 16000) return;
+  const s = Math.max(0, Math.min(1.15, strength));
+
+  const makeBiquad = (type: 'lp' | 'hp', fc: number, q = Math.SQRT1_2) => {
+    const w0 = (2 * Math.PI * fc) / sampleRate;
+    const cw = Math.cos(w0);
+    const alpha = Math.sin(w0) / (2 * q);
+    const a0 = 1 + alpha;
+    const b0 = (type === 'lp' ? (1 - cw) * 0.5 : (1 + cw) * 0.5) / a0;
+    const b1 = (type === 'lp' ? 1 - cw : -(1 + cw)) / a0;
+    const b2 = b0;
+    const a1 = (-2 * cw) / a0;
+    const a2 = (1 - alpha) / a0;
+    let z1 = 0;
+    let z2 = 0;
+    return (x: number): number => {
+      const y = b0 * x + z1;
+      z1 = b1 * x - a1 * y + z2;
+      z2 = b2 * x - a2 * y;
+      return y;
+    };
+  };
+
+  // Tight 155 Hz club sub-bass mono crossover
+  const lpSubL = makeBiquad('lp', 155);
+  const lpSubR = makeBiquad('lp', 155);
+  const hpTopL = makeBiquad('hp', 155);
+  const hpTopR = makeBiquad('hp', 155);
+  const hpSideGuard = makeBiquad('hp', 180);
+
+  // 220..5400 Hz transaural laptop speaker crosstalk cancellation band
+  const hpXtL = makeBiquad('hp', 220);
+  const hpXtR = makeBiquad('hp', 220);
+  const xtLpA = 1 - Math.exp((-2 * Math.PI * 5400) / sampleRate);
+  let xtLpL = 0;
+  let xtLpR = 0;
+
+  // Fast transient detector on mid channel to protect drum cracks from phase softening
+  const fastAtk = Math.exp(-1 / (0.0018 * sampleRate));
+  const fastRel = Math.exp(-1 / (0.040 * sampleRate));
+  const slowA = Math.exp(-1 / (0.095 * sampleRate));
+  let envFast = 0;
+  let envSlow = 1e-6;
+
+  const dXt = Math.max(2, Math.round(0.00023 * sampleRate));
+  const ringLen = 2 * dXt + 4;
+  const xtRingL = new Float32Array(ringLen);
+  const xtRingR = new Float32Array(ringLen);
+  let wp = 0;
+
+  const baseAlpha = 0.52 * s;
+  const baseBeta2 = 0.17 * s;
+
+  for (let i = 0; i < n; i++) {
+    const xL = l[i];
+    const xR = r[i];
+
+    // Detect sharp drum/percussion transient spikes
+    const absMid = 0.5 * Math.abs(xL + xR);
+    envFast = absMid > envFast ? fastAtk * envFast + (1 - fastAtk) * absMid : fastRel * envFast + (1 - fastRel) * absMid;
+    envSlow = slowA * envSlow + (1 - slowA) * absMid;
+    const crest = envFast / (envSlow + 1e-6);
+    // When crest > 1.75 (kick/snare hit!), smoothly duck crosstalk canceller down to 0.35x so transient cracks dead-center!
+    const transKeep = crest > 1.75 ? Math.max(0.35, 1 - (crest - 1.75) * 0.32) : 1.0;
+
+    const lowMono = 0.5 * (lpSubL(xL) + lpSubR(xR));
+    const hiL = -hpTopL(xL);
+    const hiR = -hpTopR(xR);
+
+    xtLpL += xtLpA * (hpXtL(hiL) - xtLpL);
+    xtLpR += xtLpA * (hpXtR(hiR) - xtLpR);
+
+    xtRingL[wp] = xtLpL;
+    xtRingR[wp] = xtLpR;
+
+    let p1 = wp - dXt;
+    if (p1 < 0) p1 += ringLen;
+    let p2 = wp - 2 * dXt;
+    if (p2 < 0) p2 += ringLen;
+
+    const alpha = baseAlpha * transKeep;
+    const beta2 = baseBeta2 * transKeep;
+    const holoL = hiL - alpha * xtRingR[p1] + beta2 * xtRingL[p2];
+    const holoR = hiR - alpha * xtRingL[p1] + beta2 * xtRingR[p2];
+    wp = wp + 1 === ringLen ? 0 : wp + 1;
+
+    const midH = 0.5 * (holoL + holoR);
+    const cleanSideH = hpSideGuard(0.5 * (holoL - holoR));
+    const midGain = 1 - 0.18 * s * transKeep;
+    const sideGain = 1 + 0.46 * s * (0.45 + 0.55 * transKeep);
+
+    l[i] = lowMono * 1.05 + midH * midGain + cleanSideH * sideGain;
+    r[i] = lowMono * 1.05 + midH * midGain - cleanSideH * sideGain;
+  }
+}

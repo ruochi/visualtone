@@ -217,7 +217,6 @@ test('multi-track acoustic 3D Spaced-AB + Transaural Concert Stage projects out-
   const { left, right, sampleRate: sr } = render(score);
   assert.ok(left.every(Number.isFinite) && right.every(Number.isFinite));
 
-  // True 4th-order Butterworth 95 Hz bass probe + 280..3200 Hz transaural surround band check
   const makeLp95 = () => {
     const w0 = (2 * Math.PI * 95) / sr;
     const cw = Math.cos(w0);
@@ -276,4 +275,86 @@ test('multi-track acoustic 3D Spaced-AB + Transaural Concert Stage projects out-
   assert.ok(lowCorr > 0.88, `low bass (<110 Hz) stays phase-coherent in center (corr=${lowCorr.toFixed(3)})`);
   assert.ok(sideOverMidDb > 1.5, `280-3200 Hz transaural stage projects strong Side surround field (${sideOverMidDb.toFixed(2)} dB)`);
   assert.ok(monoRms > 0.015, `mono downmix remains healthy and uncancelled (monoRms=${monoRms.toFixed(4)})`);
+});
+
+test('3D Binaural SFX fly-by (whoosh), 360 rain surround, and punch-preserving 3D Electronic Stage project wide Side fields while locking <95 Hz kick/sub punch', () => {
+  // 1. 3D Fly-By Whoosh sweeps Left -> Right across time and projects wide transaural Side energy (unlike legacy mono L===R)
+  const sfxScore = parseScore({
+    seed: 11,
+    sampleRate: 48000,
+    duration: 2.2,
+    tracks: [
+      { id: 'fx-fly', role: 'sfx', space: 0, sfx: [{ type: 'whoosh', at: 1.0, duration: 0.8, size: 1.0 }] },
+    ],
+  });
+  const { left: wL, right: wR, sampleRate: sr } = render(sfxScore);
+  const s0 = Math.round(0.62 * sr), s1 = Math.round(0.86 * sr), s2 = Math.round(1.14 * sr), s3 = Math.round(1.38 * sr);
+  let earlyL = 0, earlyR = 0, lateL = 0, lateR = 0, wMid = 0, wSide = 0;
+  for (let i = s0; i < s1; i++) { earlyL += wL[i] * wL[i]; earlyR += wR[i] * wR[i]; }
+  for (let i = s2; i < s3; i++) { lateL += wL[i] * wL[i]; lateR += wR[i] * wR[i]; }
+  let wingMid = 0, wingSide = 0;
+  for (let i = s0; i < s1; i++) {
+    const m = 0.5 * (wL[i] + wR[i]), s = 0.5 * (wL[i] - wR[i]);
+    wingMid += m * m; wingSide += s * s;
+  }
+  for (let i = s2; i < s3; i++) {
+    const m = 0.5 * (wL[i] + wR[i]), s = 0.5 * (wL[i] - wR[i]);
+    wingMid += m * m; wingSide += s * s;
+  }
+  assert.ok(earlyL > earlyR * 1.35, `whoosh approaches from Left (${earlyL.toExponential(2)} > ${earlyR.toExponential(2)})`);
+  assert.ok(lateR > lateL * 1.35, `whoosh recedes to Right (${lateR.toExponential(2)} > ${lateL.toExponential(2)})`);
+  assert.ok(wingSide > wingMid * 0.45, `3D whoosh wings project strong out-of-speaker Side energy (wing Side/Mid=${(10 * Math.log10(wingSide / wingMid)).toFixed(2)} dB)`);
+
+  // 2. 360-degree Rain procedural nature voice wraps outside speakers
+  const rainRes = render(parseScore({
+    seed: 12,
+    sampleRate: 48000,
+    duration: 1.8,
+    tracks: [{ id: 'rain', instrument: 'rain', space: 0, notes: [{ at: 0, duration: 1.4, velocity: 0.8 }] }],
+  }));
+  let rMid = 0, rSide = 0;
+  for (let i = 0; i < rainRes.left.length; i++) {
+    const m = 0.5 * (rainRes.left[i] + rainRes.right[i]), s = 0.5 * (rainRes.left[i] - rainRes.right[i]);
+    rMid += m * m; rSide += s * s;
+  }
+  assert.ok(rSide > rMid * 1.1, `rain wraps in 360 transaural surround (Side/Mid=${(10 * Math.log10(rSide / rMid)).toFixed(2)} dB)`);
+
+  // 3. Multi-track Pure Electronic Synthwave/EDM mix locks <95 Hz kick/synth-bass in center while detaching synths in 3D
+  const elecRes = render(parseScore({
+    seed: 29,
+    sampleRate: 48000,
+    tempo: { bpm: 118, meter: '4/4' },
+    key: 'A minor',
+    duration: 4.1,
+    tracks: [
+      { id: 'drums', instrument: 'drums', patterns: [{ grid: '1/8', steps: { kick: 'X...X...', snare: '..X...X.', hat: 'xxxxxxxx' } }] },
+      { id: 'bass', instrument: 'synth-bass', notes: [{ at: '1:1', pitch: 'A1', duration: '1bar', velocity: 0.9 }, { at: '2:1', pitch: 'F1', duration: '1bar', velocity: 0.9 }] },
+      { id: 'saw', instrument: 'supersaw', pan: -0.32, space: 0.36, chords: [{ progression: 'Am F', per: '1bar', style: 'pad', register: 'A3' }] },
+      { id: 'arp', instrument: 'arp-pluck', pan: 0.34, space: 0.38, chords: [{ progression: 'Am F', per: '1bar', style: 'fingerpick', register: 'A4' }] },
+    ],
+  }));
+  const makeLp95 = () => {
+    const w0 = (2 * Math.PI * 95) / sr;
+    const cw = Math.cos(w0), alpha = Math.sin(w0) / Math.SQRT2, a0 = 1 + alpha;
+    const b0 = ((1 - cw) * 0.5) / a0, b1 = (1 - cw) / a0, a1 = (-2 * cw) / a0, a2 = (1 - alpha) / a0;
+    let z1 = 0, z2 = 0;
+    return (x: number) => { const y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b0 * x - a2 * y; return y; };
+  };
+  const l1 = makeLp95(), l2 = makeLp95(), r1 = makeLp95(), r2 = makeLp95();
+  const hp300 = Math.exp((-2 * Math.PI * 300) / sr), lp3600 = 1 - Math.exp((-2 * Math.PI * 3600) / sr);
+  let hInL = 0, hOutL = 0, bL = 0, hInR = 0, hOutR = 0, bR = 0;
+  let subLL = 0, subRR = 0, subLR = 0, eMid = 0, eSide = 0;
+  for (let i = 0; i < elecRes.left.length; i++) {
+    const xl = elecRes.left[i], xr = elecRes.right[i];
+    const bl = l2(l1(xl)), br = r2(r1(xr));
+    subLL += bl * bl; subRR += br * br; subLR += bl * br;
+    hOutL = hp300 * (hOutL + xl - hInL); hInL = xl; bL += lp3600 * (hOutL - bL);
+    hOutR = hp300 * (hOutR + xr - hInR); hInR = xr; bR += lp3600 * (hOutR - bR);
+    const m = 0.5 * (bL + bR), s = 0.5 * (bL - bR);
+    eMid += m * m; eSide += s * s;
+  }
+  const subCorr = subLR / Math.sqrt(Math.max(1e-12, subLL * subRR));
+  const eSideMidDb = 10 * Math.log10(Math.max(1e-12, eSide) / Math.max(1e-12, eMid));
+  assert.ok(subCorr > 0.90, `electronic kick & sub-bass (<95 Hz) stay punch-locked in center (corr=${subCorr.toFixed(3)})`);
+  assert.ok(eSideMidDb > 0.8, `300-3600 Hz electronic synths project wide 3D surround (${eSideMidDb.toFixed(2)} dB)`);
 });

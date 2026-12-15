@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { compile, type CompiledNote, type CompiledScore, type CompiledTrack, type Issue, type LevelPoint } from './compile.js';
 import { dbToGain, gainToDb, OnePole, rng, Svf } from './dsp.js';
-import { applyTransauralConcertStage, hall, limit, placeOnSpacedAbStage, reverb } from './effects.js';
+import { applyElectronic3DStage, applyTransauralConcertStage, hall, limit, placeOnSpacedAbStage, reverb } from './effects.js';
 import { INSTRUMENTS, type InstrumentInfo } from './instruments.js';
 import { LITE_STRIP_DEFAULTS, isDrumKitVoice, rustCore, rustLiteInstrument, rustStudioInstrument } from './rust-core.js';
 import { renderTrackNotesWithPhysics } from './resonance.js';
@@ -136,6 +136,26 @@ function addPanned(dst: Stereo, src: Float32Array | Stereo, at: number, pan: num
   }
 }
 
+function addPannedSfx3D(dst: Stereo, src: Stereo, at: number, pan: number, sampleRate: number): void {
+  const clampedPan = Math.max(-1, Math.min(1, pan));
+  if (Math.abs(clampedPan) < 0.04 || sampleRate < 16000) {
+    addPanned(dst, src, at, clampedPan);
+    return;
+  }
+  const effAngle = ((clampedPan * 0.78 + 1) * Math.PI) / 4;
+  const gl = Math.cos(effAngle) * Math.SQRT2;
+  const gr = Math.sin(effAngle) * Math.SQRT2;
+  const itdSamples = Math.round(Math.abs(clampedPan) * 0.00052 * sampleRate);
+  const offL = clampedPan > 0 ? itdSamples : 0;
+  const offR = clampedPan < 0 ? itdSamples : 0;
+  const [l, r] = src;
+  for (let i = 0; i < l.length; i++) {
+    const iL = at + i + offL;
+    const iR = at + i + offR;
+    if (iL >= 0 && iL < dst[0].length) dst[0][iL] += l[i] * gl;
+    if (iR >= 0 && iR < dst[1].length) dst[1][iR] += r[i] * gr;
+  }
+}
 function dipVocal(x: Float32Array, sampleRate: number, amount: number, env: Float32Array): void {
   if (amount <= 0) return;
   const f = new Svf(sampleRate);
@@ -345,6 +365,8 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
   const musicTracksWithNotes = compiled.tracks.filter((t) => t.role === 'music' && t.notes.length > 0).length;
   const maxMusicSpace = compiled.tracks.reduce((m, t) => (t.role === 'music' ? Math.max(m, t.space) : m), 0);
   const useConcert3DStage = (orchestral || acousticLite) && musicTracksWithNotes >= 2 && maxMusicSpace >= 0.12;
+  const useElectronic3DStage = !orchestral && !acousticLite && electronicPlayed && musicTracksWithNotes >= 2;
+  const MONO_PUNCH_BASS = new Set(['bass', 'synth-bass', 'sub', 'acid-bass']);
 
   const buses = compiled.tracks.map((track): Stereo => {
     const buf: Stereo = [new Float32Array(n), new Float32Array(n)];
@@ -357,7 +379,7 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
       renderTrackNotesWithPhysics(buf, track.instrument, inst, track.notes, ctx, trackSeed);
     }
     for (const e of track.sfx) {
-      addPanned(buf, renderSfx(e, sr, rand), Math.round(e.start * sr), e.pan);
+      addPannedSfx3D(buf, renderSfx(e, sr, rand), Math.round(e.start * sr), e.pan, sr);
     }
     for (const clip of track.clips) {
       const src = clipBuffers.get(clip.src);
@@ -366,7 +388,12 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
       addPanned(buf, slice, Math.round(clip.at * sr), 0, dbToGain(clip.gain) / Math.SQRT2);
     }
     const g = dbToGain(track.gain);
-    if (useConcert3DStage && track.role === 'music' && plays && !isDrumKitVoice(track.instrument)) {
+    const useSpacedTrack =
+      track.role === 'music'
+      && plays
+      && !isDrumKitVoice(track.instrument)
+      && (useConcert3DStage || (useElectronic3DStage && !MONO_PUNCH_BASS.has(track.instrument ?? '')));
+    if (useSpacedTrack) {
       placeOnSpacedAbStage(buf, track.pan, g, track.lowCut ?? 0, sr, true);
     } else {
       const angle = ((track.pan + 1) * Math.PI) / 4;
@@ -535,13 +562,22 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
             backL: rvBack[0],
             backR: rvBack[1],
           })
-        : reverb(
-            Float32Array.from(rvFront[0], (v, i) => v + rvBack[0][i]),
-            Float32Array.from(rvFront[1], (v, i) => v + rvBack[1][i]),
-            0.55,
-            0.48,
-            sr,
-          );
+        : useElectronic3DStage
+          ? hall(rvFront[0], rvFront[1], sr, {
+              decay: 1.38,
+              predelay: 0.015,
+              damping: 9200,
+              early: 0.36,
+              backL: rvBack[0],
+              backR: rvBack[1],
+            })
+          : reverb(
+              Float32Array.from(rvFront[0], (v, i) => v + rvBack[0][i]),
+              Float32Array.from(rvFront[1], (v, i) => v + rvBack[1][i]),
+              0.55,
+              0.48,
+              sr,
+            );
     for (let i = 0; i < n; i++) {
       mix[0][i] += wl[i];
       mix[1][i] += wr[i];
@@ -574,6 +610,8 @@ export function render(score: Score, opts: RenderOptions = {}): RenderResult {
   if (useConcert3DStage) {
     const stageStrength = Math.min(1.0, 0.55 + maxMusicSpace * 0.95);
     applyTransauralConcertStage(mix[0], mix[1], sr, stageStrength);
+  } else if (useElectronic3DStage) {
+    applyElectronic3DStage(mix[0], mix[1], sr, 0.92);
   } else if ((orchestral || acousticLite) && compiled.tracks.length > 1) {
     const lfAnchorA = 1 - Math.exp((-2 * Math.PI * 125) / sr);
     let sideLow = 0;

@@ -72,14 +72,17 @@ function addMinnaertBubble(
   const dur = Math.min(0.45, 7.5 / Math.max(12, d));
   const i0 = Math.round(startSec * sr);
   const len = Math.ceil(dur * sr);
-  const angle = ((pan + 1) * Math.PI) / 4;
-  const gL = Math.cos(angle) * Math.SQRT2 * amp;
-  const gR = Math.sin(angle) * Math.SQRT2 * amp;
+  const clampedPan = Math.max(-1, Math.min(1, pan));
+  // Binaural ITD (+/- 0.58 ms) + gentle pinna distance balance places each droplet in 3D space around the listener!
+  const effAngle = ((clampedPan * 0.78 + 1) * Math.PI) / 4;
+  const gL = Math.cos(effAngle) * Math.SQRT2 * amp;
+  const gR = Math.sin(effAngle) * Math.SQRT2 * amp;
+  const itdSamples = Math.round(Math.abs(clampedPan) * 0.00058 * sr);
+  const offL = clampedPan > 0 ? itdSamples : 0;
+  const offR = clampedPan < 0 ? itdSamples : 0;
   let phase = 0;
   const atkSamples = Math.max(6, Math.round(0.0014 * sr));
   for (let i = 0; i < len; i++) {
-    const idx = i0 + i;
-    if (idx < 0 || idx >= dstL.length) continue;
     const t = i / sr;
     const u = xi * d * t;
     const ratio = Math.min(1.42, 1 + u + 0.3 * u * u);
@@ -88,8 +91,10 @@ function addMinnaertBubble(
     const atk = i < atkSamples ? 0.5 * (1 - Math.cos((Math.PI * i) / atkSamples)) : 1;
     const env = atk * Math.exp(-d * t);
     const sig = (Math.sin(2 * Math.PI * phase) + 0.05 * env * Math.sin(4 * Math.PI * phase)) * env;
-    dstL[idx] += sig * gL;
-    dstR[idx] += sig * gR;
+    const idxL = i0 + i + offL;
+    const idxR = i0 + i + offR;
+    if (idxL >= 0 && idxL < dstL.length) dstL[idxL] += sig * gL;
+    if (idxR >= 0 && idxR < dstR.length) dstR[idxR] += sig * gR;
   }
 }
 
@@ -192,7 +197,7 @@ function renderPoissonBubbleCloud(
     const sizeGain = Math.pow(radii[idx] / rMaxMm, 1.15);
     const bXi = D > 0.55 ? xi * (0.6 + 0.8 * rand()) : xi * 0.12;
     const amp = gain * gIn * gOut * (0.16 + 0.84 * D) * sizeGain;
-    const pan = (rand() * 2 - 1) * 0.78;
+    const pan = (rand() * 2 - 1) * 0.96;
     addMinnaertBubble(L, R, tRel, f0, amp, bXi, pan, sr);
   }
 
@@ -207,6 +212,32 @@ function renderPoissonBubbleCloud(
       const env = gIn * gOut * addSoftMist;
       L[i] += fL.process(rand() * 2 - 1, 2600, 0.7)[1] * env;
       R[i] += fR.process(rand() * 2 - 1, 2900, 0.7)[1] * env;
+    }
+  }
+
+  // Wrap rain/stream/ripple cloud in 360-degree transaural surround air outside laptop speakers!
+  if (sr >= 16000 && n >= 64) {
+    const dXt = Math.max(2, Math.round(0.00023 * sr));
+    const ringLen = 2 * dXt + 4;
+    const rL = new Float32Array(ringLen);
+    const rR = new Float32Array(ringLen);
+    let wp = 0;
+    const lpA = 1 - Math.exp((-2 * Math.PI * 5400) / sr);
+    let bL = 0, bR = 0;
+    for (let i = 0; i < n; i++) {
+      const xL = L[i], xR = R[i];
+      bL += lpA * (xL - bL);
+      bR += lpA * (xR - bR);
+      rL[wp] = bL;
+      rR[wp] = bR;
+      let p1 = wp - dXt; if (p1 < 0) p1 += ringLen;
+      let p2 = wp - 2 * dXt; if (p2 < 0) p2 += ringLen;
+      const hL = xL - 0.52 * rR[p1] + 0.17 * rL[p2];
+      const hR = xR - 0.52 * rL[p1] + 0.17 * rR[p2];
+      wp = wp + 1 === ringLen ? 0 : wp + 1;
+      const m = 0.5 * (hL + hR), s = 0.5 * (hL - hR);
+      L[i] = m * 0.80 + s * 1.38;
+      R[i] = m * 0.80 - s * 1.38;
     }
   }
   return [L, R];
@@ -380,6 +411,25 @@ const windFxVoice: VoiceFactory = () => ({
       L[i] = f1.process(nL, Math.min(3600, baseHz * lfoL), 2.8)[1] * env;
       R[i] = f2.process(nR, Math.min(3600, baseHz * 1.12 * lfoR), 2.8)[1] * env;
     }
+    if (sr >= 16000 && total >= 64) {
+      const dXt = Math.max(2, Math.round(0.00023 * sr));
+      const ringLen = 2 * dXt + 4;
+      const rL = new Float32Array(ringLen);
+      const rR = new Float32Array(ringLen);
+      let wp = 0;
+      for (let i = 0; i < total; i++) {
+        const xL = L[i], xR = R[i];
+        rL[wp] = xL; rR[wp] = xR;
+        let p1 = wp - dXt; if (p1 < 0) p1 += ringLen;
+        let p2 = wp - 2 * dXt; if (p2 < 0) p2 += ringLen;
+        const hL = xL - 0.54 * rR[p1] + 0.18 * rL[p2];
+        const hR = xR - 0.54 * rL[p1] + 0.18 * rR[p2];
+        wp = wp + 1 === ringLen ? 0 : wp + 1;
+        const m = 0.5 * (hL + hR), s = 0.5 * (hL - hR);
+        L[i] = m * 0.78 + s * 1.42;
+        R[i] = m * 0.78 - s * 1.42;
+      }
+    }
     return [L, R];
   },
 });
@@ -387,7 +437,7 @@ const windFxVoice: VoiceFactory = () => ({
 function makeSfxBridgeVoice(sfxType: SfxName): VoiceFactory {
   return () => ({
     tail: 0.4,
-    renderNote(note, midi, ctx: NoteContext): Float32Array {
+    renderNote(note, midi, ctx: NoteContext): Stereo {
       const dur = note.duration > 0 ? note.duration : SFX_DURATION[sfxType];
       const pitchOffset = midi - 60;
       return renderSfx(

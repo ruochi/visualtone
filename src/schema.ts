@@ -37,6 +37,11 @@ export const NoteSchema = z
   })
   .strict();
 
+const DIRECTIONAL_SFX: ReadonlySet<string> = new Set([
+  'whoosh', 'whoosh-air', 'whoosh-fast', 'swipe', 'swoosh',
+  'gliss-guzheng', 'bell-tree', 'shimmer', 'data-reveal',
+]);
+
 export const SfxSchema = z
   .object({
     type: z.enum(SFX_NAMES),
@@ -49,8 +54,8 @@ export const SfxSchema = z
     direction: z.enum(['in', 'out']).optional(),
   })
   .strict()
-  .refine((e) => e.direction === undefined || e.type === 'whoosh', {
-    message: 'direction is only for whoosh (in or out)',
+  .refine((e) => e.direction === undefined || DIRECTIONAL_SFX.has(e.type), {
+    message: 'direction is only for fly-by / cascade sfx such as whoosh, swipe, swoosh, or gliss-guzheng (in or out)',
   });
 
 export const ClipSchema = z
