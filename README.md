@@ -2,6 +2,16 @@
 
 Offline music, sound-design, and voiceover audio rendering from a zero-bloat JSON score. Open-source TypeScript SDK/CLI/MCP paired with a prebuilt Rust synthesis core + `studio.vtpak` (`native/`), **118 built-in voices**, zero sample downloads, Node 22+.
 
+## Retrace • edit a sound from a recording
+
+[Download the offline editor](https://github.com/ruochi/visualtone/raw/refs/heads/main/native/retrace/Retrace.html) · [Compiled downloads](https://github.com/ruochi/visualtone/releases) · [Examples and CLI](native/retrace/)
+
+Save `Retrace.html` and open it in a browser. Five built-in sounds are ready to play. Drop in a short recording, select part of the waveform, change its pitch or texture, and export WAV or editable JSON. The WebAssembly engine runs locally. The editor works on the first 20 seconds in mono. Use recordings you can share when distributing a trace.
+
+下载 HTML 后双击就能用。先试木门或钢琴，拖选局部并调节音色。也可导入自己的声音。导出的 WAV 能作为下方曲谱的 `clips` 轨使用。[命令行示例](native/retrace/README.md)演示了如何把敲门声和钢琴合在一起。
+
+This GitHub build also adds `visualtone-trace` alongside the existing `visualtone` command. The score renderer and 118 instrument definitions keep their existing interfaces.
+
 ## One Unified Workflow (Built for AI & Video)
 
 Pick an `instrument`, write a clean melody in standard **ABC notation** (with inline `"Chord"` symbols, video `at`/`to` seconds, and an `arrange` style), and place frame-accurate **CC0 spectral SFX** by seconds. `visualtone` automatically handles **humanized rubato/velocity phrasing, restrained harmony & ensemble backing, voiceover ducking, and `-16 LUFS` mastering**.

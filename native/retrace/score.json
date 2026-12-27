@@ -1,0 +1,54 @@
+{
+  "tracks": [
+    {
+      "id": "door",
+      "role": "sfx",
+      "space": 0.15,
+      "clips": [
+        {
+          "src": "tap.wav",
+          "at": 0.66,
+          "gain": -17
+        }
+      ]
+    },
+    {
+      "id": "reply",
+      "role": "music",
+      "instrument": "felt-piano",
+      "space": 0.18,
+      "notes": [
+        {
+          "at": 0.08,
+          "pitch": 50,
+          "duration": 2.55,
+          "velocity": 0.43
+        },
+        {
+          "at": 1.88,
+          "pitch": 57,
+          "duration": 1.68,
+          "velocity": 0.51
+        },
+        {
+          "at": 2.34,
+          "pitch": 65,
+          "duration": 1.21,
+          "velocity": 0.46
+        },
+        {
+          "at": 2.59,
+          "pitch": 71,
+          "duration": 1.4,
+          "velocity": 0.3
+        },
+        {
+          "at": 3.29,
+          "pitch": 64,
+          "duration": 2.1,
+          "velocity": 0.4
+        }
+      ]
+    }
+  ]
+}
